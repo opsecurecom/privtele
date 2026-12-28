@@ -19,9 +19,28 @@ func studioCopyPublicProfile(context: AccountContext, peer: EnginePeer, giftsCon
         colors = nil
     }
     let accountKey = String(context.account.id.int64)
+    let displayName: String
+    let username: String
+    let phone: String
+    if case let .user(user) = peer {
+        displayName = user.firstName + (user.lastName.isEmpty ? "" : " " + user.lastName)
+        username = user.username ?? ""
+        phone = user.phone ?? ""
+    } else {
+        displayName = peer.debugDisplayTitle
+        username = ""
+        phone = ""
+    }
     let show: ([StudioPublicGiftArtwork], Bool) -> Void = { names, loaded in
         Task { @MainActor in
-            present(studioReferenceProfileController(accountKey: accountKey, colors: colors, collectibles: names, giftsLoaded: loaded))
+            present(studioReferenceProfileController(
+                accountKey: accountKey,
+                colors: colors,
+                collectibles: names,
+                giftsLoaded: loaded,
+                displayName: displayName,
+                username: username,
+                phone: phone))
         }
     }
     guard let giftsContext else { show([], false); return }
