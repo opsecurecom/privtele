@@ -44,4 +44,20 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('LOCAL PREVIEW',text)
         self.assertIn('UserDefaults.standard',text)
 
+    def test_profile_integration_targets_both_screens(self):
+        script=(ROOT/'scripts/apply_overlay.py').read_text()
+        for target in ('PeerInfoHeaderNode.swift','PeerInfoProfileItems.swift','ProfileScreenComponent.swift'):
+            self.assertIn(target,script)
+        self.assertIn('apply_live_profile(root)',script)
+        self.assertIn('peer?.id == self.context.account.peerId',script)
+        self.assertIn('component.peerId == component.context.account.peerId',script)
+        self.assertIn('Sample collectible · not owned',script)
+
+    def test_reference_copy_is_display_only(self):
+        helper=(ROOT/'overlay/StudioProfileIntegration.swift').read_text()
+        for required in ('savedToProfile', '!$0.isRefunded', '.unique(gift)', 'gift.title', 'gift.number', 'studioReferenceProfileController'):
+            self.assertIn(required,helper)
+        for forbidden in ('URLSession','transferGift','updatePeer','purchase','sendGift','gift.reference','gift.owner'):
+            self.assertNotIn(forbidden,helper)
+
 if __name__=='__main__': unittest.main()
