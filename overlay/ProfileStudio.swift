@@ -22,23 +22,97 @@ private struct StudioDraft: Codable, Equatable {
     var rating = "0"
     var theme = "Midnight"
     var gifts: [StudioGift] = []
+    var showOnProfile: Bool? = true
+    var copiedColors: [UInt32]? = nil
+    var referenceCount: Int? = nil
 }
 
 private struct StudioStore {
     let key: String
     init(accountKey: String) { self.key = "studiogram.local.preview.v1." + accountKey }
-    func load() -> StudioDraft {
-        guard let data = UserDefaults.standard.data(forKey: key), let value = try? JSONDecoder().decode(StudioDraft.self, from: data) else { return StudioDraft() }
-        return value
+    func saved() -> StudioDraft? {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(StudioDraft.self, from: data)
     }
+    func load() -> StudioDraft { saved() ?? StudioDraft() }
     func save(_ value: StudioDraft) {
         if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: key) }
     }
     func reset() { UserDefaults.standard.removeObject(forKey: key) }
 }
 
+// Only display data, never a Telegram peer, payment, gift ownership or authentication object.
+public struct StudioProfileAppearance {
+    public let name: String
+    public let status: String
+    public let details: String
+    public let collectibleNames: [String]
+    public let colors: [UInt32]
+}
+
+private func studioColors(_ draft: StudioDraft) -> [UInt32] {
+    if draft.theme == "Copied colors", let colors = draft.copiedColors, colors.count == 2 { return colors }
+    switch draft.theme {
+    case "Amethyst": return [0x502C82, 0x25163B]
+    case "Forest": return [0x226B55, 0x0B302B]
+    case "Rose": return [0x934567, 0x45102E]
+    default: return [0x344D86, 0x10182E]
+    }
+}
+
+public func studioDisplayColor(_ rgb: UInt32) -> UIColor {
+    UIColor(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: 1)
+}
+
+public func studioRGB(_ color: UIColor) -> UInt32 {
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+    guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return 0x344D86 }
+    func byte(_ value: CGFloat) -> UInt32 { UInt32(max(0, min(255, (value * 255).rounded()))) }
+    return (byte(r) << 16) | (byte(g) << 8) | byte(b)
+}
+
+public func studioProfileAppearance(accountKey: String) -> StudioProfileAppearance? {
+    guard let draft = StudioStore(accountKey: accountKey).saved(), draft.showOnProfile != false else { return nil }
+    let name = String(draft.name.prefix(64)).trimmingCharacters(in: .whitespacesAndNewlines)
+    var status = "LOCAL PREVIEW"
+    if draft.premium { status += " · Premium style" }
+    if !draft.emoji.isEmpty { status += " · " + String(draft.emoji.prefix(8)) }
+    var details: [String] = []
+    if !draft.username.isEmpty { details.append("Sample username: @" + String(draft.username.prefix(64))) }
+    if !draft.phone.isEmpty { details.append("Sample number: " + String(draft.phone.prefix(32))) }
+    if draft.badge != "None" { details.append("Mock badge: " + String(draft.badge.prefix(32))) }
+    details.append("Illustrative Stars: " + String(draft.stars.prefix(24)) + " · TON: " + String(draft.ton.prefix(24)) + " · Rating: " + String(draft.rating.prefix(24)))
+    let names = draft.gifts.prefix(50).map { gift in
+        gift.artwork + " " + String(gift.title.prefix(64)) + (gift.serial.isEmpty ? "" : " · reference #" + String(gift.serial.prefix(20)))
+    }
+    return StudioProfileAppearance(name: name, status: status, details: details.joined(separator: "\n"), collectibleNames: names, colors: studioColors(draft))
+}
+
+// Import only display palette and public collectible references, without identity or ownership metadata.
+@MainActor public func studioReferenceProfileController(accountKey: String, colors: [UInt32]?, collectibles: [(title: String, number: String)], giftsLoaded: Bool) -> UIViewController {
+    let count = min(50, collectibles.count)
+    let message = giftsLoaded ? "Copy the visible colors and \(count) public collectible reference(s) into your local appearance? Your real name, account and Telegram gifts are unchanged. Existing sample collectibles will be replaced." : "The public gift list is not ready. Open the Gifts tab and try again to include gifts. You can still copy the colors now."
+    let alert = UIAlertController(title: "Copy appearance as preview", message: message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+    alert.addAction(UIAlertAction(title: giftsLoaded ? "Copy appearance" : "Copy colors", style: .default, handler: { _ in
+        let store = StudioStore(accountKey: accountKey)
+        var draft = store.load()
+        // A fresh import does not substitute a different person's name, number or username.
+        if store.saved() == nil { draft.name = ""; draft.username = ""; draft.emoji = "" }
+        if let colors, colors.count == 2 { draft.copiedColors = colors; draft.theme = "Copied colors" }
+        if giftsLoaded {
+            draft.gifts = collectibles.prefix(50).map { StudioGift(title: String($0.title.prefix(64)), serial: String($0.number.prefix(20)), artwork: "🎁") }
+            draft.referenceCount = count
+        }
+        draft.showOnProfile = true
+        store.save(draft)
+    }))
+    return alert
+}
+
 private struct StudioView: View {
     private let store: StudioStore
+    private let onChange: () -> Void
     @State private var draft: StudioDraft
     @State private var committed: StudioDraft
     @State private var giftName = ""
@@ -46,22 +120,16 @@ private struct StudioView: View {
     @State private var giftArtwork = "🎁"
     @State private var confirmReset = false
 
-    init(accountKey: String) {
+    init(accountKey: String, onChange: @escaping () -> Void) {
         let store = StudioStore(accountKey: accountKey)
         self.store = store
+        self.onChange = onChange
         let initial = store.load()
         _draft = State(initialValue: initial)
         _committed = State(initialValue: initial)
     }
 
-    private var palette: [Color] {
-        switch draft.theme {
-        case "Amethyst": return [Color(red: 0.12, green: 0.07, blue: 0.27), .purple]
-        case "Forest": return [Color(red: 0.02, green: 0.15, blue: 0.12), .teal]
-        case "Rose": return [Color(red: 0.28, green: 0.06, blue: 0.15), .pink]
-        default: return [Color(red: 0.06, green: 0.09, blue: 0.18), Color(red: 0.15, green: 0.21, blue: 0.38)]
-        }
-    }
+    private var palette: [Color] { studioColors(draft).map { Color(studioDisplayColor($0)) } }
 
     private var preview: some View {
         VStack(spacing: 12) {
@@ -127,8 +195,12 @@ private struct StudioView: View {
         Form {
             Section {
                 preview.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                Text("Build a local concept profile. This does not edit your Telegram profile, purchase Premium, send gifts, verify a username or change any wallet balance.")
+                Text("Save to display this appearance directly in My Profile on this device. It is labeled LOCAL PREVIEW and cannot grant Premium, transfer gifts, verify a username or change balances.")
                     .font(.footnote).foregroundColor(.secondary)
+            }
+            Section("My Profile appearance") {
+                Toggle("Show on My Profile", isOn: Binding(get: { draft.showOnProfile != false }, set: { draft.showOnProfile = $0 }))
+                Text("Open another person’s profile and tap Copy appearance as preview to import their visible palette and collectible references.").font(.footnote).foregroundColor(.secondary)
             }
             Section("Identity preview") {
                 TextField("Display name", text: $draft.name)
@@ -140,7 +212,7 @@ private struct StudioView: View {
                     ForEach(["None", "Verified", "Creator", "Collector"], id: \.self) { Text($0).tag($0) }
                 }
                 Picker("Profile theme", selection: $draft.theme) {
-                    ForEach(["Midnight", "Amethyst", "Forest", "Rose"], id: \.self) { Text($0).tag($0) }
+                    ForEach(["Midnight", "Amethyst", "Forest", "Rose"] + (draft.copiedColors == nil ? [] : ["Copied colors"]), id: \.self) { Text($0).tag($0) }
                 }
             }
             Section("Illustrative balances") {
@@ -149,6 +221,11 @@ private struct StudioView: View {
                 TextField("Sample rating", text: $draft.rating).keyboardType(.decimalPad)
             }
             Section("Sample collectibles") {
+                Menu("Quick add a collectible") {
+                    ForEach(["Plush toy", "Crystal", "Butterfly", "Crown", "Star", "Planet"], id: \.self) { name in
+                        Button(name) { if draft.gifts.count < 50 { draft.gifts.append(StudioGift(title: name, serial: "", artwork: "🎁")) } }
+                    }
+                }.disabled(draft.gifts.count >= 50)
                 ForEach(draft.gifts) { gift in
                     HStack { Text(gift.artwork); VStack(alignment: .leading) { Text(gift.title); Text(gift.serial.isEmpty ? "No serial" : "Sample #" + gift.serial).font(.caption).foregroundColor(.secondary) }; Spacer() }
                 }.onDelete { draft.gifts.remove(atOffsets: $0) }
@@ -165,22 +242,21 @@ private struct StudioView: View {
                 }.disabled(giftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.gifts.count >= 50)
             }
             Section {
-                Button("Save local preview") { store.save(draft); committed = draft }
-                    .disabled(draft == committed)
+                Button("Apply to My Profile") { store.save(draft); committed = draft; onChange() }
                 Button("Reset preview", role: .destructive) { confirmReset = true }
                 if draft == committed { Label("Saved on this device", systemImage: "checkmark.circle").foregroundColor(.secondary).font(.footnote) }
                 else { Text("Unsaved changes").foregroundColor(.secondary).font(.footnote) }
             }
         }
         .alert("Reset local preview?", isPresented: $confirmReset) {
-            Button("Reset", role: .destructive) { store.reset(); draft = StudioDraft(); committed = draft }
+            Button("Reset", role: .destructive) { store.reset(); draft = StudioDraft(); committed = draft; onChange() }
             Button("Cancel", role: .cancel) {}
         } message: { Text("This only removes the mock profile and collectible previews.") }
     }
 }
 
 private final class StudioHostController: UIHostingController<StudioView> {
-    init(accountKey: String) { super.init(rootView: StudioView(accountKey: accountKey)) }
+    init(accountKey: String, onChange: @escaping () -> Void) { super.init(rootView: StudioView(accountKey: accountKey, onChange: onChange)) }
     @MainActor required dynamic init?(coder aDecoder: NSCoder) { return nil }
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -190,8 +266,8 @@ private final class StudioHostController: UIHostingController<StudioView> {
     @objc private func closeStudio() { dismiss(animated: true) }
 }
 
-@MainActor public func profileStudioController(accountKey: String) -> UIViewController {
-    let navigation = UINavigationController(rootViewController: StudioHostController(accountKey: accountKey))
+@MainActor public func profileStudioController(accountKey: String, onChange: @escaping () -> Void = {}) -> UIViewController {
+    let navigation = UINavigationController(rootViewController: StudioHostController(accountKey: accountKey, onChange: onChange))
     navigation.modalPresentationStyle = .pageSheet
     return navigation
 }
