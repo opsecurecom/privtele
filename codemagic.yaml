@@ -57,14 +57,34 @@ workflows:
           set -euo pipefail
           cd "$CM_BUILD_DIR/telegram"
           CONFIG="$CM_BUILD_DIR/.ci-studio"
+
+          BREW_PREFIX="$(brew --prefix)"
+          TOOLS_PATH="/bin:/usr/bin:/usr/sbin:/sbin:$BREW_PREFIX/bin:$BREW_PREFIX/sbin:/usr/local/bin"
+
+          if ! env PATH="$TOOLS_PATH" /bin/sh -c 'command -v ccache'; then
+            brew install ccache
+          fi
+
+          env -i PATH="$TOOLS_PATH" /bin/sh -ec 'sysctl -n hw.ncpu; ccache --version'
+
+          printf '\nbuild --action_env=PATH=%s\nbuild --host_action_env=PATH=%s\n' "$TOOLS_PATH" "$TOOLS_PATH" >> .bazelrc
+
           python3 build-system/Make/ImportCertificates.py --path "$CONFIG/build-only-signing/certs"
-          python3 -u build-system/Make/Make.py \
-            --bazelUserRoot="$HOME/studiogram-bazel" \
-            build \
-            --configurationPath="$CONFIG/configuration.json" \
-            --codesigningInformationPath="$CONFIG/build-only-signing" \
-            --configuration=release_arm64 \
-            --buildNumber="${PROJECT_BUILD_NUMBER:-1}"
+
+          build_studio() {
+            python3 -u build-system/Make/Make.py \
+              --bazelUserRoot="$HOME/studiogram-bazel" \
+              build \
+              --configurationPath="$CONFIG/configuration.json" \
+              --codesigningInformationPath="$CONFIG/build-only-signing" \
+              --configuration=release_arm64 \
+              --buildNumber="${PROJECT_BUILD_NUMBER:-1}" \
+              "$@"
+          }
+
+          build_studio --target=//third-party/td:td_build
+          build_studio
+
           test -f bazel-bin/Telegram/Telegram.ipa
           mkdir -p "$CM_BUILD_DIR/artifacts"
           cp -L bazel-bin/Telegram/Telegram.ipa "$CM_BUILD_DIR/artifacts/StudioGram.ipa"
