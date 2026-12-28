@@ -15,14 +15,15 @@ private struct StudioGift: Codable, Equatable, Identifiable {
 private struct StudioDraft: Codable, Equatable {
     var name = ""
     var emoji = ""
-    var username = ""
-    var phone = ""
+    var username: String? = nil
+    var phone: String? = nil
     var photoData: Data? = nil
     var theme = "Midnight"
     var gifts: [StudioGift] = []
     var showOnProfile: Bool? = true
     var copiedColors: [UInt32]? = nil
     var referenceCount: Int? = nil
+    var customColors: [UInt32]? = nil
 }
 
 private struct StudioStore {
@@ -54,6 +55,7 @@ public struct StudioProfileAppearance {
 }
 
 private func studioColors(_ draft: StudioDraft) -> [UInt32] {
+    if draft.theme == "Custom colors", let colors = draft.customColors, colors.count == 2 { return colors }
     if draft.theme == "Copied colors", let colors = draft.copiedColors, colors.count == 2 { return colors }
     switch draft.theme {
     case "Amethyst": return [0x502C82, 0x25163B]
@@ -78,8 +80,8 @@ public func studioProfileAppearance(accountKey: String) -> StudioProfileAppearan
     guard let draft = StudioStore(accountKey: accountKey).saved(), draft.showOnProfile != false else { return nil }
     let rawName = draft.name == "Studio profile" ? "" : draft.name
     let name = String(rawName.prefix(64)).trimmingCharacters(in: .whitespacesAndNewlines)
-    let username = String(draft.username.prefix(32)).trimmingCharacters(in: .whitespacesAndNewlines)
-    let phone = String(draft.phone.prefix(24)).trimmingCharacters(in: .whitespacesAndNewlines)
+    let username = String((draft.username ?? "").prefix(32)).trimmingCharacters(in: .whitespacesAndNewlines)
+    let phone = String((draft.phone ?? "").prefix(24)).trimmingCharacters(in: .whitespacesAndNewlines)
     let status = "LOCAL PREVIEW" + (draft.emoji.isEmpty ? "" : " · " + String(draft.emoji.prefix(8)))
     return StudioProfileAppearance(
         name: name,
@@ -94,37 +96,26 @@ public func studioProfileAppearance(accountKey: String) -> StudioProfileAppearan
 // The encoded artwork contains only public display attributes, never complete gift records.
 public typealias StudioPublicGiftArtwork = (title: String, number: String, attributes: Data?)
 
-@MainActor public func studioReferenceProfileController(accountKey: String, colors: [UInt32]?, collectibles: [StudioPublicGiftArtwork], giftsLoaded: Bool) -> UIViewController {
-    let count = min(50, collectibles.count)
-    let message = giftsLoaded ? "Import the visible colors and \(count) public collectible artwork reference(s)? This replaces your local preview collection, not your actual gifts or profile." : "Open the other profile’s Gifts tab first to load its public collectible artwork. You can still copy the colors."
-    let alert = UIAlertController(title: "Use profile appearance", message: message, preferredStyle: .alert)
-    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-    alert.addAction(UIAlertAction(title: giftsLoaded ? "Import" : "Copy colors", style: .default, handler: { _ in
-        let store = StudioStore(accountKey: accountKey)
-        var draft = store.load()
-        if let colors, colors.count == 2 { draft.copiedColors = colors; draft.theme = "Copied colors" }
-        if giftsLoaded {
-            draft.gifts = collectibles.prefix(50).map {
-                StudioGift(title: String($0.title.prefix(64)), serial: String($0.number.prefix(20)), artwork: "🎁", attributes: $0.attributes)
-            }
-            draft.referenceCount = count
-        }
-        draft.showOnProfile = true
-        store.save(draft)
-    }))
-    return alert
-}
-
 private struct StudioView: View {
     private let store: StudioStore
     private let onChange: () -> Void
+    private let lookupArtwork: (String, @escaping (StudioPublicGiftArtwork?) -> Void) -> Void
+    private let lookupPalette: (String, @escaping ([UInt32]?) -> Void) -> Void
     @State private var draft: StudioDraft
     @State private var confirmReset = false
     @State private var giftName = ""
     @State private var giftArtwork = "🎁"
-    @State private var pickerItem: PhotosPickerItem?
+    @State private var showPhotoPicker = false
+    @State private var giftReference = ""
+    @State private var artworkStatus = ""
+    @State private var lookingUp = false
+    @State private var paletteUsername = ""
+    @State private var paletteStatus = ""
+    @State private var lookingUpPalette = false
 
-    init(accountKey: String, onChange: @escaping () -> Void) {
+    init(accountKey: String, onChange: @escaping () -> Void, lookupArtwork: @escaping (String, @escaping (StudioPublicGiftArtwork?) -> Void) -> Void, lookupPalette: @escaping (String, @escaping ([UInt32]?) -> Void) -> Void) {
+        self.lookupPalette = lookupPalette
+        self.lookupArtwork = lookupArtwork
         let store = StudioStore(accountKey: accountKey)
         self.store = store
         self.onChange = onChange
@@ -152,92 +143,136 @@ private struct StudioView: View {
         commit(value)
     }
 
+    private func colorField(_ index: Int) -> Binding<Color> {
+        Binding(get: { Color(studioDisplayColor(studioColors(draft)[index])) }, set: { color in
+            var value = draft
+            var colors = studioColors(value)
+            colors[index] = studioRGB(UIColor(color))
+            value.customColors = colors
+            value.theme = "Custom colors"
+            commit(value)
+        })
+    }
+
+    private var appearanceSection: some View {
+        Section("Appearance") {
+            TextField("Display alias (local)", text: field(\.name))
+            TextField("Status emoji (optional)", text: field(\.emoji))
+            if let photoData = draft.photoData, let image = UIImage(data: photoData) {
+                HStack {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 56, height: 56)
+                        .clipShape(Circle())
+                    Spacer()
+                    Button("Remove photo", role: .destructive) {
+                        var value = draft
+                        value.photoData = nil
+                        commit(value)
+                    }
+                }
+            }
+            Button(draft.photoData == nil ? "Choose photo for editor" : "Change editor photo") { showPhotoPicker = true }
+            Text("For your real profile photo and contact details, use Telegram’s existing Edit Profile controls.").font(.footnote).foregroundColor(.secondary)
+            Picker("Profile colors", selection: field(\.theme)) {
+                ForEach(["Midnight", "Amethyst", "Forest", "Rose", "Custom colors"] + (draft.copiedColors == nil ? [] : ["Copied colors"]), id: \.self) { Text($0).tag($0) }
+            }
+            ColorPicker("Center color", selection: colorField(0), supportsOpacity: false)
+            ColorPicker("Edge color", selection: colorField(1), supportsOpacity: false)
+            TextField("Public @username for colors", text: $paletteUsername).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button(lookingUpPalette ? "Looking up colors…" : "Import public colors") {
+                lookingUpPalette = true
+                paletteStatus = ""
+                lookupPalette(paletteUsername) { colors in
+                    lookingUpPalette = false
+                    guard let colors, colors.count == 2 else { paletteStatus = "No public colors available."; return }
+                    var value = draft
+                    value.copiedColors = colors
+                    value.theme = "Copied colors"
+                    commit(value)
+                    paletteStatus = "Public colors imported."
+                }
+            }.disabled(lookingUpPalette || paletteUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if !paletteStatus.isEmpty { Text(paletteStatus).font(.footnote).foregroundColor(.secondary) }
+            HStack(spacing: 0) {
+                ForEach(0..<2, id: \.self) { index in
+                    Color(studioDisplayColor(studioColors(draft)[index])).frame(height: 32)
+                }
+            }.clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private var collectiblesSection: some View {
+        Section("Collectibles") {
+            Text("Import public animated artwork using a Telegram collectible link. Artwork references are not owned gifts.").font(.footnote).foregroundColor(.secondary)
+            TextField("Collectible link or slug", text: $giftReference).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button(lookingUp ? "Looking up artwork…" : "Import collectible artwork") {
+                lookingUp = true
+                artworkStatus = ""
+                lookupArtwork(giftReference) { reference in
+                    lookingUp = false
+                    guard let reference else { artworkStatus = "Collectible not found or artwork unavailable."; return }
+                    guard draft.gifts.count < 50 else { artworkStatus = "Collection is full."; return }
+                    var value = draft
+                    value.gifts.append(StudioGift(title: String(reference.title.prefix(64)), serial: String(reference.number.prefix(20)), artwork: "🎁", attributes: reference.attributes))
+                    commit(value)
+                    giftReference = ""
+                    artworkStatus = "Artwork reference added."
+                }
+            }.disabled(lookingUp || giftReference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.gifts.count >= 50)
+            if !artworkStatus.isEmpty { Text(artworkStatus).font(.footnote).foregroundColor(.secondary) }
+            Menu("Quick add") {
+                Button("Plush toy") { add("Plush toy", artwork: "🧸") }
+                Button("Crystal") { add("Crystal", artwork: "💎") }
+                Button("Butterfly") { add("Butterfly", artwork: "🦋") }
+                Button("Crown") { add("Crown", artwork: "👑") }
+                Button("Star") { add("Star", artwork: "🌟") }
+                Button("Planet") { add("Planet", artwork: "🪐") }
+            }.disabled(draft.gifts.count >= 50)
+            ForEach(draft.gifts) { gift in
+                HStack {
+                    Text(gift.artwork)
+                    VStack(alignment: .leading) {
+                        Text(gift.title)
+                        Text(gift.attributes == nil ? "Decorative artwork" : "Public artwork reference").font(.caption).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                }
+            }.onDelete { offsets in
+                var value = draft
+                value.gifts.remove(atOffsets: offsets)
+                commit(value)
+            }
+            TextField("Collectible name", text: $giftName)
+            Picker("Artwork", selection: $giftArtwork) {
+                ForEach(["🎁", "💎", "🧸", "🦋", "🌟", "👑", "🪐", "🍀"], id: \.self) { Text($0).tag($0) }
+            }
+            Button("Add collectible preview") {
+                let name = giftName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { return }
+                add(name, artwork: giftArtwork)
+                giftName = ""
+            }.disabled(giftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.gifts.count >= 50)
+        }
+    }
+
     var body: some View {
         Form {
             Section {
                 Toggle("Customize my profile", isOn: Binding(get: { draft.showOnProfile != false }, set: { enabled in var value = draft; value.showOnProfile = enabled; commit(value) }))
                 Text("Changes save automatically on this device. Reopen My Profile to refresh Gifts. Collectible previews are not owned or tradable. This is a local view only — nobody else sees it.").font(.footnote).foregroundColor(.secondary)
             }
-            Section("Appearance") {
-                TextField("Display name", text: field(\.name))
-                TextField("@username", text: field(\.username))
-                TextField("Phone (display only)", text: field(\.phone))
-                TextField("Status emoji (optional)", text: field(\.emoji))
-                if let photoData = draft.photoData, let image = UIImage(data: photoData) {
-                    HStack {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 56, height: 56)
-                            .clipShape(Circle())
-                        Spacer()
-                        Button("Remove photo", role: .destructive) {
-                            var value = draft
-                            value.photoData = nil
-                            commit(value)
-                        }
-                    }
-                }
-                PhotosPicker(selection: $pickerItem, matching: .images) {
-                    Text(draft.photoData == nil ? "Choose profile photo" : "Change profile photo")
-                }
-                .onChange(of: pickerItem) { item in
-                    guard let item else { return }
-                    Task {
-                        if let data = try? await item.loadTransferable(type: Data.self) {
-                            var value = draft
-                            value.photoData = data
-                            commit(value)
-                        }
-                        pickerItem = nil
-                    }
-                }
-                Picker("Profile colors", selection: field(\.theme)) {
-                    ForEach(["Midnight", "Amethyst", "Forest", "Rose"] + (draft.copiedColors == nil ? [] : ["Copied colors"]), id: \.self) { Text($0).tag($0) }
-                }
-                HStack(spacing: 0) {
-                    ForEach(0..<2, id: \.self) { index in
-                        Color(studioDisplayColor(studioColors(draft)[index])).frame(height: 32)
-                    }
-                }.clipShape(RoundedRectangle(cornerRadius: 10))
-            }
-            Section("Collectibles") {
-                Text("Import public animated artwork from another person's profile using Use appearance. Manually added items use decorative artwork.").font(.footnote).foregroundColor(.secondary)
-                Menu("Quick add") {
-                    Button("Plush toy") { add("Plush toy", artwork: "🧸") }
-                    Button("Crystal") { add("Crystal", artwork: "💎") }
-                    Button("Butterfly") { add("Butterfly", artwork: "🦋") }
-                    Button("Crown") { add("Crown", artwork: "👑") }
-                    Button("Star") { add("Star", artwork: "🌟") }
-                    Button("Planet") { add("Planet", artwork: "🪐") }
-                }.disabled(draft.gifts.count >= 50)
-                ForEach(draft.gifts) { gift in
-                    HStack {
-                        Text(gift.artwork)
-                        VStack(alignment: .leading) {
-                            Text(gift.title)
-                            Text(gift.attributes == nil ? "Decorative artwork" : "Public artwork reference").font(.caption).foregroundColor(.secondary)
-                        }
-                        Spacer()
-                    }
-                }.onDelete { offsets in
-                    var value = draft
-                    value.gifts.remove(atOffsets: offsets)
-                    commit(value)
-                }
-                TextField("Collectible name", text: $giftName)
-                Picker("Artwork", selection: $giftArtwork) {
-                    ForEach(["🎁", "💎", "🧸", "🦋", "🌟", "👑", "🪐", "🍀"], id: \.self) { Text($0).tag($0) }
-                }
-                Button("Add collectible preview") {
-                    let name = giftName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !name.isEmpty else { return }
-                    add(name, artwork: giftArtwork)
-                    giftName = ""
-                }.disabled(giftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.gifts.count >= 50)
-            }
+            appearanceSection
+            collectiblesSection
             Section {
                 Button("Reset appearance", role: .destructive) { confirmReset = true }
+            }
+        }
+        .sheet(isPresented: $showPhotoPicker) {
+            StudioPhotoPicker { data in
+                showPhotoPicker = false
+                if let data { var value = draft; value.photoData = data; commit(value) }
             }
         }
         .alert("Reset local appearance?", isPresented: $confirmReset) {
@@ -253,8 +288,43 @@ private struct StudioView: View {
     }
 }
 
+private struct StudioPhotoPicker: UIViewControllerRepresentable {
+    let selected: (Data?) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(selected: selected) }
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration()
+        config.filter = .images
+        config.selectionLimit = 1
+        let controller = PHPickerViewController(configuration: config)
+        controller.delegate = context.coordinator
+        return controller
+    }
+    func updateUIViewController(_ controller: PHPickerViewController, context: Context) {}
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let selected: (Data?) -> Void
+        init(selected: @escaping (Data?) -> Void) { self.selected = selected }
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            guard let provider = results.first?.itemProvider, provider.canLoadObject(ofClass: UIImage.self) else {
+                selected(nil)
+                return
+            }
+            let _ = provider.loadObject(ofClass: UIImage.self) { [selected] object, _ in
+                DispatchQueue.main.async {
+                    guard let image = object as? UIImage, image.size.width > 0, image.size.height > 0 else { selected(nil); return }
+                    let ratio = min(1.0, 512.0 / max(image.size.width, image.size.height))
+                    let size = CGSize(width: image.size.width * ratio, height: image.size.height * ratio)
+                    let format = UIGraphicsImageRendererFormat()
+                    format.scale = 1.0
+                    let reduced = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+                    selected(reduced.jpegData(compressionQuality: 0.8))
+                }
+            }
+        }
+    }
+}
+
 private final class StudioHostController: UIHostingController<StudioView> {
-    init(accountKey: String, onChange: @escaping () -> Void) { super.init(rootView: StudioView(accountKey: accountKey, onChange: onChange)) }
+    init(accountKey: String, onChange: @escaping () -> Void, lookupArtwork: @escaping (String, @escaping (StudioPublicGiftArtwork?) -> Void) -> Void, lookupPalette: @escaping (String, @escaping ([UInt32]?) -> Void) -> Void) { super.init(rootView: StudioView(accountKey: accountKey, onChange: onChange, lookupArtwork: lookupArtwork, lookupPalette: lookupPalette)) }
     @MainActor required dynamic init?(coder aDecoder: NSCoder) { return nil }
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -264,8 +334,8 @@ private final class StudioHostController: UIHostingController<StudioView> {
     @objc private func closeStudio() { dismiss(animated: true) }
 }
 
-@MainActor public func profileStudioController(accountKey: String, onChange: @escaping () -> Void = {}) -> UIViewController {
-    let navigation = UINavigationController(rootViewController: StudioHostController(accountKey: accountKey, onChange: onChange))
+@MainActor public func profileStudioController(accountKey: String, onChange: @escaping () -> Void = {}, lookupArtwork: @escaping (String, @escaping (StudioPublicGiftArtwork?) -> Void) -> Void = { _, completion in completion(nil) }, lookupPalette: @escaping (String, @escaping ([UInt32]?) -> Void) -> Void = { _, completion in completion(nil) }) -> UIViewController {
+    let navigation = UINavigationController(rootViewController: StudioHostController(accountKey: accountKey, onChange: onChange, lookupArtwork: lookupArtwork, lookupPalette: lookupPalette))
     navigation.modalPresentationStyle = .pageSheet
     return navigation
 }

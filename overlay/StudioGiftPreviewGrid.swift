@@ -10,6 +10,7 @@ import GiftItemComponent
 private struct StudioGiftPreview: Decodable, Equatable {
     let title: String
     let artwork: String
+    let serial: String?
     let attributes: Data?
 }
 
@@ -33,19 +34,17 @@ public func studioHasLocalCollectiblePreviews(accountKey: String) -> Bool {
 
 // Presentation-only detail sheet for a single preview collectible. Nothing here can
 // purchase, transfer, pin or reorder a real gift.
-public final class StudioGiftDetailSheet: UIViewController {
+private final class StudioGiftDetailSheet: UIViewController {
     private let item: StudioGiftPreview
-    private let ownerName: String
 
-    public init(item: StudioGiftPreview, ownerName: String) {
+    init(item: StudioGiftPreview) {
         self.item = item
-        self.ownerName = ownerName
         super.init(nibName: nil, bundle: nil)
         self.modalPresentationStyle = .pageSheet
     }
-    public required init?(coder: NSCoder) { return nil }
+    required init?(coder: NSCoder) { return nil }
 
-    public override func viewDidLoad() {
+    override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
         let titleLabel = UILabel()
@@ -57,12 +56,12 @@ public final class StudioGiftDetailSheet: UIViewController {
         artLabel.font = .systemFont(ofSize: 96)
         artLabel.textAlignment = .center
         let serialLabel = UILabel()
-        serialLabel.text = item.serial.isEmpty ? "Local collectible preview" : "Serial #\(item.serial)"
+        serialLabel.text = item.serial.map { $0.isEmpty ? "Local collectible preview" : "Public reference #\($0)" } ?? "Local collectible preview"
         serialLabel.font = .systemFont(ofSize: 13)
         serialLabel.textColor = .secondaryLabel
         serialLabel.textAlignment = .center
         let ownerLabel = UILabel()
-        ownerLabel.text = "Owned by \(ownerName) · not yours"
+        ownerLabel.text = "Artwork reference · not owned"
         ownerLabel.font = .systemFont(ofSize: 13)
         ownerLabel.textColor = .secondaryLabel
         ownerLabel.textAlignment = .center
@@ -100,13 +99,15 @@ public final class StudioGiftPreviewGrid: UIView {
     private var nativeTiles: [Int: ComponentView<Empty>] = [:]
     private var fallbackTiles: [Int: UIView] = [:]
     private var labels: [Int: UILabel] = [:]
-    private var tapTargets: [Int: UITapGestureRecognizer] = [:]
-    private var ownerName: String = "you"
-    public var onTap: ((StudioGiftPreview) -> Void)?
+    private var visibleFrames: [Int: CGRect] = [:]
+    public var presentDetail: ((UIViewController) -> Void)?
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
         self.isUserInteractionEnabled = true
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.cancelsTouchesInView = false
+        self.addGestureRecognizer(tap)
         self.heading.font = UIFont.systemFont(ofSize: 13.0, weight: .semibold)
         self.heading.text = "Collectible previews · not owned"
         self.heading.isAccessibilityElement = true
@@ -115,8 +116,7 @@ public final class StudioGiftPreviewGrid: UIView {
 
     public required init?(coder: NSCoder) { return nil }
 
-    public func update(context: AccountContext, enabled: Bool, width: CGFloat, sideInset: CGFloat, columns: Int, tileWidth: CGFloat, visibleBounds: CGRect, presentationData: PresentationData, glass: Bool, maxItems: Int = 50, ownerName: String = "you") -> CGFloat {
-        self.ownerName = ownerName
+    public func update(context: AccountContext, enabled: Bool, width: CGFloat, sideInset: CGFloat, columns: Int, tileWidth: CGFloat, visibleBounds: CGRect, presentationData: PresentationData, glass: Bool, maxItems: Int = 50) -> CGFloat {
         let storedData = enabled ? UserDefaults.standard.data(forKey: "studiogram.local.preview.v1." + String(context.account.id.int64)) : nil
         if storedData != self.storedData {
             self.storedData = storedData
@@ -138,7 +138,7 @@ public final class StudioGiftPreviewGrid: UIView {
             self.nativeTiles.removeAll()
             self.fallbackTiles.removeAll()
             self.labels.removeAll()
-            self.tapTargets.removeAll()
+            self.visibleFrames.removeAll()
         }
         guard !self.data.isEmpty, tileWidth > 35.0 else {
             self.isHidden = true
@@ -152,6 +152,7 @@ public final class StudioGiftPreviewGrid: UIView {
         let headerHeight: CGFloat = 30
         let height = max(112.0, tileWidth + 18.0)
         var visible = Set<Int>()
+        self.visibleFrames.removeAll()
         for index in self.data.indices {
             let frame = CGRect(x: sideInset + CGFloat(index % columns) * (tileWidth + gap), y: headerHeight + CGFloat(index / columns) * (height + gap), width: tileWidth, height: height)
             guard visibleBounds.insetBy(dx: 0, dy: -height).intersects(frame) else { continue }
@@ -160,7 +161,6 @@ public final class StudioGiftPreviewGrid: UIView {
             let accent = presentationData.theme.list.itemSecondaryTextColor
             let modelExists = self.attributes[index].contains { if case .model = $0 { return true }; return false }
             let tileFrame = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height - 22)
-            let tileView: UIView
             if modelExists {
                 let tile = self.nativeTiles[index] ?? ComponentView<Empty>()
                 self.nativeTiles[index] = tile
@@ -184,9 +184,7 @@ public final class StudioGiftPreviewGrid: UIView {
                     view.frame = tileFrame
                     view.isUserInteractionEnabled = false
                     view.isAccessibilityElement = false
-                    tileView = view
-                } else {
-                    tileView = UIView()
+
                 }
             } else {
                 let card: UIView
@@ -218,15 +216,8 @@ public final class StudioGiftPreviewGrid: UIView {
                 card.frame = tileFrame
                 card.backgroundColor = accent.withAlphaComponent(0.10)
                 card.layer.borderColor = accent.withAlphaComponent(0.24).cgColor
-                tileView = card
             }
-            if self.tapTargets[index] == nil {
-                let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
-                tileView.isUserInteractionEnabled = true
-                tileView.addGestureRecognizer(tap)
-                self.tapTargets[index] = tap
-            }
-            self.tapTargets[index]?.accessibilityValue = "\(index)"
+            self.visibleFrames[index] = frame
             let label = self.labels[index] ?? UILabel()
             self.labels[index] = label
             if label.superview == nil { self.addSubview(label) }
@@ -252,7 +243,8 @@ public final class StudioGiftPreviewGrid: UIView {
     }
 
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
-        guard let raw = recognizer.accessibilityValue, let index = Int(raw), index < self.data.count else { return }
-        self.onTap?(self.data[index])
+        let point = recognizer.location(in: self)
+        guard let index = self.visibleFrames.first(where: { $0.value.contains(point) })?.key, self.data.indices.contains(index) else { return }
+        self.presentDetail?(StudioGiftDetailSheet(item: self.data[index]))
     }
 }
