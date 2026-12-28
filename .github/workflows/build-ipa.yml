@@ -1,0 +1,90 @@
+name: Build StudioGram IPA
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Xcode 27 runner (xlarge requires a configured larger runner)'
+        type: choice
+        options:
+          - xcode-27
+          - xcode-27-xlarge
+        default: xcode-27
+permissions:
+  contents: read
+concurrency:
+  group: studiogram-ipa-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 360
+    env:
+      STUDIOGRAM_SIDELOAD_BUILD: '1'
+      STUDIOGRAM_BUNDLE_ID: ${{ vars.STUDIOGRAM_BUNDLE_ID || 'org.studiogram.ios' }}
+    steps:
+      - name: Checkout StudioGram source and build scripts
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run project validation tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Checkout exact official Telegram source and submodules
+        uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Telegram-iOS
+          ref: 4334a025cfdfcbf10ed5d98d5f07914797e7c19f
+          path: telegram
+          submodules: recursive
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Check Xcode and dependencies
+        working-directory: telegram
+        shell: bash
+        run: |
+          set -euo pipefail
+          required=$(python3 -c 'import json; print(json.load(open("versions.json"))["xcode"])')
+          test -d "/Applications/Xcode_${required}.app/Contents/Developer" || { echo "Missing exact Xcode $required"; exit 1; }
+          sudo xcode-select -s "/Applications/Xcode_${required}.app/Contents/Developer"
+          xcodebuild -version
+          git submodule status --recursive | tee "$RUNNER_TEMP/submodules.txt"
+          if grep -Eq '^[-+U]' "$RUNNER_TEMP/submodules.txt"; then echo "Unresolved dependency checkout"; exit 1; fi
+          df -h /System/Volumes/Data
+      - name: Apply customization and prepare build-only signing
+        shell: bash
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          set -euo pipefail
+          python3 scripts/apply_overlay.py telegram
+          python3 scripts/configure_build.py telegram "$RUNNER_TEMP/studiogram-config"
+          git -C telegram diff --check
+      - name: Compile native arm64 IPA
+        working-directory: telegram
+        shell: bash
+        run: |
+          set -euo pipefail
+          CONFIG="$RUNNER_TEMP/studiogram-config"
+          python3 build-system/Make/ImportCertificates.py --path "$CONFIG/build-only-signing/certs"
+          python3 -u build-system/Make/Make.py \
+            --bazelUserRoot="$RUNNER_TEMP/studiogram-bazel" \
+            build \
+            --configurationPath="$CONFIG/configuration.json" \
+            --codesigningInformationPath="$CONFIG/build-only-signing" \
+            --configuration=release_arm64 \
+            --buildNumber="$GITHUB_RUN_NUMBER"
+          test -f bazel-bin/Telegram/Telegram.ipa
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          cp -L bazel-bin/Telegram/Telegram.ipa "$GITHUB_WORKSPACE/artifacts/StudioGram.ipa"
+      - name: Verify IPA structure and checksum
+        run: python3 scripts/verify_ipa.py artifacts/StudioGram.ipa "$STUDIOGRAM_BUNDLE_ID"
+      - name: Upload IPA for Sideloadly
+        uses: actions/upload-artifact@v4
+        with:
+          name: StudioGram-IPA
+          path: |
+            artifacts/StudioGram.ipa
+            artifacts/StudioGram.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

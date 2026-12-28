@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.ipa
+*.mobileprovision
+artifacts/
+telegram/
+.DS_Store

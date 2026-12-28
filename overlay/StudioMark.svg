@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <path fill="#fff" d="M330 331h364v100H430v53h190c41 0 74 33 74 74v61c0 41-33 74-74 74H330V593h264v-53H404c-41 0-74-33-74-74v-61c0-41 33-74 74-74z"/>
+  <path fill="#fff" d="M733 270l15 38 38 15-38 15-15 38-15-38-38-15 38-15z"/>
+</svg>
