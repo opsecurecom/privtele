@@ -5,7 +5,7 @@ Unofficial Telegram client based on the official Telegram-iOS source snapshot `4
 ## What you get
 
 - The original Telegram messaging, authentication, groups and channels code from the pinned upstream repository.
-- Settings → Profile Studio: a local profile/collectible editor which applies its saved appearance directly to My Profile on this device, with display name, sample username, sample number, emoji, badges, Premium preview, balances and rating, themes, and sample collectible cards. Save/reset locally per account. None of these displays changes real ownership, sends gifts, edits real account identity, or grants actual Premium.
+- **My Profile → Appearance…**: one local cosmetic editor with automatic saving, optional display alias/status emoji, profile colors, and collectible artwork references. The modern profile embeds up to three labeled artwork previews directly on the page; the native Gifts tab shows the full preview grid separately from real owned gifts. No fabricated balance, Premium, verification, or ownership data.
 - A native arm64 iPhoneOS IPA build job, using the official upstream Bazel wrapper. Original application extensions are excluded to reduce signing requirements. A private application-container/keychain fallback is provided when normal app groups are unavailable; the app's original account-lock/keychain protections are retained.
 - No code from the analyzed LarpGram IPA, session exporter/importer, external registry, analytics or additional backend added by our customization. The base client still connects to Telegram and its upstream services; no independent upstream security audit is claimed.
 - A separate name and primary icon. The base client retains upstream internal assets and references.
@@ -54,15 +54,15 @@ The job generates temporary, publicly known upstream self-signed placeholder pro
 2. Connect your iPhone via USB, unlock it, and trust your computer if prompted.
 3. Open Sideloadly, choose `StudioGram.ipa`, select the iPhone, and use your own Apple ID locally for legitimate signing. Leave the bundle ID stable across updates. No tweak injection is required.
 4. Start signing. Follow Sideloadly's prompts; iOS may require Developer Mode and trusting the developer app. With a free Apple ID, expiration and signing limits apply. Renew through Sideloadly when needed.
-5. Launch StudioGram; sign into an expendable test account first and test chats, passcode, display, and local preview save/reset. **Settings → Profile Studio** opens the local editor. Save your changes before closing the editor.
+5. Launch StudioGram; sign into an expendable test account first and test chats, passcode, display, and local preview save/reset. **Settings → My Profile → Appearance…** opens the local editor. Changes save automatically. Close and reopen My Profile once to refresh the Gifts tab.
 
 ## Scope and known limitations
 
 - Source anchors and local scripts were checked against the exact uploaded official source ZIP, and the placeholder profiles were generated and CMS-verified in a test. IPA validation tests use synthetic fixtures, not a real built app.
-- The earlier revision built successfully. This profile integration revision has **not** been compiled using Xcode or installed/tested on an iPhone. Its first CI run is a real integration test. Do not treat this as guaranteed buildable or independently proven safe.
+- The earlier revision built successfully. This native collectible-preview revision has **not** been compiled using Xcode or installed/tested on an iPhone. Its first CI run is a real integration test. Do not treat this as guaranteed buildable or independently proven safe.
 - The large upstream build may have runner storage, SDK, signing, or dependency issues; an upstream source change will make strict source anchors fail rather than silently patch the wrong code. The pinned checkout is intentional.
 - No optional extensions (notification service/push delivery, widgets, share sheet, watch, broadcast extension) are included. Background delivery and paid Telegram services may be limited by side-loading and Apple's provisioning restrictions. Ordinary messaging is upstream, not independently verified here.
-- The Profile Studio also changes the normal My Profile header and adds labeled sample collectible rows. Copy appearance as preview on another user’s profile imports the visible palette and loaded public collectible names/reference numbers; sample artwork is generic emoji, not the original NFT artwork. It deliberately does not overwrite your real Telegram account's profile, transaction history, or verified information.
+- Imported public artwork is rendered using the upstream gift preview renderer where its media is still available. Open a public user’s Gifts tab, then tap **Use appearance** on their profile. We store only public visual attributes (model, pattern and backdrop); sender/recipient details, gift ownership IDs and transactions are excluded. Manually added collectibles use original decorative emoji artwork. Each preview is explicitly labeled, and is omitted from selections, filters, transfers and reorder operations. The older profile layout shows a compact reference summary, rather than a second full artwork grid.
 - Keep signing identity, bundle ID and app-group configuration stable across reinstall/update; a different Apple signing identity changes keychain access. Do not migrate real accounts until tested.
 - Review upstream licensing requirements at https://github.com/TelegramMessenger/Telegram-iOS before distributing binaries; preserve its source and license notices and provide corresponding source including this overlay. StudioGram is not affiliated with Telegram, Apple, or Sideloadly.
 
@@ -73,7 +73,8 @@ The job generates temporary, publicly known upstream self-signed placeholder pro
 - `scripts/configure_build.py` — build configuration and temporary non-device signing placeholders
 - `scripts/verify_ipa.py` — validates arm64 device IPA structure and checksum
 - `overlay/ProfileStudio.swift` — editable local-only SwiftUI profile studio
-- `overlay/StudioProfileIntegration.swift` — read-only public palette and collectible reference import
+- `overlay/StudioProfileIntegration.swift` — read-only public palette and collectible artwork reference import
+- `overlay/StudioGiftPreviewGrid.swift` — passive native artwork preview grid
 - `overlay/StudioMark.svg` — original primary icon layer
 - `tests/test_project.py` — local validation tests
 
