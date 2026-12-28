@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Apply auditable custom code to the exact Telegram 13.5 source snapshot."""
 from pathlib import Path
-import argparse, json, shutil
+import argparse, json, shutil, re
 
 BASE = Path(__file__).resolve().parents[1]
 
@@ -16,7 +16,6 @@ def apply_live_profile(root):
     """Install presentation-only changes on the real legacy and v2 profile pages."""
     peer = 'submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/'
     v2 = 'submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/'
-    # Both modules already depend on SettingsUI. No new networking or ownership API.
     for module in (peer, v2):
         shutil.copyfile(BASE / 'overlay/StudioProfileIntegration.swift', root / module / 'StudioProfileIntegration.swift')
     legacy_header = peer+'PeerInfoHeaderNode.swift'
@@ -59,11 +58,6 @@ def apply_live_profile(root):
                 items[.studioAppearance]!.append(PeerInfoScreenLabeledValueItem(id: "studioCollection", label: "Collectible previews · not owned", text: names + (look.collectibleNames.count > 3 ? " …" : "") + " · See Gifts", textBehavior: .multiLine(maxLines: 3, enabledEntities: []), action: nil, requestLayout: interaction.requestLayout))
             }
         }
-        items[.studioAppearance]!.append(PeerInfoScreenDisclosureItem(id: "studioEdit", text: "Appearance…", icon: PresentationResourcesSettings.appearance, action: {
-            Task { @MainActor in
-                interaction.getController()?.present(profileStudioController(accountKey: accountKey, onChange: { interaction.requestLayout(false) }), animated: true)
-            }
-        }))
     } else if let peer = data.peer, case let .user(user) = peer, user.botInfo == nil, peer.id != context.account.peerId, !peer.isFake, !peer.isScam {
         items[.studioAppearance]!.append(PeerInfoScreenDisclosureItem(id: "studioCopy", text: "Use appearance", icon: PresentationResourcesSettings.appearance, action: {
             studioCopyPublicProfile(context: context, peer: peer, giftsContext: data.profileGiftsContext, present: { controller in
@@ -73,172 +67,5 @@ def apply_live_profile(root):
     }
     var result: [(AnyHashable, [PeerInfoScreenItem])] = []
     for section in InfoSection.allCases {''')
-    # The newer profile screen renders the local theme and title in its actual header, plus labeled in-page rows.
     component = v2+'ProfileScreenComponent.swift'
-    replace(root, component, 'import Foundation\n', 'import Foundation\nimport SettingsUI\nimport PeerInfoVisualMediaPaneNode\n')
-    replace(root, component,
-        "/// The club's night as the page's card colours read it:",
-        '''private final class StudioProfileCollectibleRow: ProfileInfoRowCustomContent {
-    private let grid = StudioGiftPreviewGrid(frame: .zero)
-    var context: AccountContext?
-    var presentationData: PresentationData?
-
-    override init() {
-        super.init()
-        self.view.addSubview(self.grid)
-    }
-
-    override func measure(width: CGFloat, transition: ComponentTransition) -> CGFloat {
-        guard let context = self.context, let presentationData = self.presentationData else { return 0.0 }
-        let side: CGFloat = 16.0
-        let tile = floor((width - side * 2.0 - 20.0) / 3.0)
-        let height = self.grid.update(context: context, enabled: true, width: width,
-            sideInset: side, columns: 3, tileWidth: tile,
-            visibleBounds: CGRect(x: 0.0, y: 0.0, width: width, height: 300.0),
-            presentationData: presentationData, glass: true, maxItems: 3)
-        self.grid.frame = CGRect(x: 0.0, y: 6.0, width: width, height: height)
-        return height + 6.0
-    }
-
-    override var accessibilityValue: String? { return "Local collectible artwork previews. Not owned. See Gifts for the full preview collection." }
-}
-
-/// The club's night as the page's card colours read it:''')
-    replace(root, component,
-        '        private var actionRowActions: [String: ProfileAction] = [:]\n',
-        '        private let studioCollectibleRow = StudioProfileCollectibleRow()\n        private var actionRowActions: [String: ProfileAction] = [:]\n')
-    replace(root, component,
-        '            if self.avatarUpload?.mode == .custom {\n',
-        '''            if self.snapshot?.isMyProfile == true, !self.isEditing, component.peerId == component.context.account.peerId, let appearance = studioProfileAppearance(accountKey: String(component.context.account.id.int64)) {
-                let currentTitle = self.snapshot?.title ?? ""
-                self.snapshot?.title = appearance.name.isEmpty ? currentTitle : appearance.name + " · Preview"
-                self.snapshot?.statusText = appearance.status
-                self.snapshot?.look = .colorful(ProfileBackdropColors(center: ProfileRGB(studioDisplayColor(appearance.colors[0])), edge: ProfileRGB(studioDisplayColor(appearance.colors[1])), text: .white))
-            }
-            if self.avatarUpload?.mode == .custom {
-''')
-    replace(root, component,
-        '                if let action = self.actionRowActions[id] {\n                    self.controller?.actionRouter.perform(action, source: .row(id, view))\n',
-        '''                if id == "studioEdit", let component = self.component, component.peerId == component.context.account.peerId {
-                    Task { @MainActor [weak self] in
-                        self?.controller?.present(profileStudioController(accountKey: String(component.context.account.id.int64), onChange: { [weak self] in self?.controller?.relayoutPage() }), animated: true)
-                    }
-                } else if id == "studioCopy", let component = self.component, let peer = component.data?.peer {
-                    studioCopyPublicProfile(context: component.context, peer: peer, giftsContext: component.data?.profileGiftsContext, present: { [weak self] controller in
-                        self?.controller?.present(controller, animated: true)
-                    })
-                } else if let action = self.actionRowActions[id] {
-                    self.controller?.actionRouter.perform(action, source: .row(id, view))
-''')
-    replace(root, component,
-        '                // Contents of rows that are gone are dropped.\n',
-        '''                if !self.isEditing && !snapshot.isMediaOnly {
-                    var studioRows: [ProfileInfoCardView.Row] = []
-                    let colors = ProfileInfoCardView.textSentinels
-                    if snapshot.isMyProfile, component.peerId == component.context.account.peerId {
-                        if let appearance = studioProfileAppearance(accountKey: String(component.context.account.id.int64)) {
-                            if !appearance.collectibleNames.isEmpty {
-                                self.studioCollectibleRow.context = component.context
-                                self.studioCollectibleRow.presentationData = component.presentationData
-                                studioRows.append(ProfileInfoCardView.Row(id: "studioCollection", label: "", value: NSAttributedString(), accessibilityLabel: "Collectible previews, not owned", custom: self.studioCollectibleRow))
-                            }
-                        }
-                        studioRows.append(ProfileInfoCardView.Row(id: "studioEdit", label: "", value: NSAttributedString(string: "Appearance…", attributes: ProfileInfoCardView.valueAttributes(color: colors.accentAction)), isAction: true, hasTap: true, accessibilityLabel: "Appearance…"))
-                    } else if let peer = component.data?.peer, case let .user(user) = peer, user.botInfo == nil, peer.id != component.context.account.peerId, !peer.isFake, !peer.isScam {
-                        studioRows.append(ProfileInfoCardView.Row(id: "studioCopy", label: "", value: NSAttributedString(string: "Use appearance", attributes: ProfileInfoCardView.valueAttributes(color: colors.accentAction)), isAction: true, hasTap: true, accessibilityLabel: "Use appearance"))
-                    }
-                    if !studioRows.isEmpty {
-                        stackSections.append(ProfileSectionStackView.Section(id: "studioAppearance", header: nil, rows: studioRows, footer: nil))
-                    }
-                }
-                // Contents of rows that are gone are dropped.
-''')
-
-
-def apply_collectible_previews(root):
-    """Render a separately labeled, passive preview section inside the existing Gifts pane."""
-    base = 'submodules/TelegramUI/Components/PeerInfo/'
-    pane = base+'PeerInfoVisualMediaPaneNode/Sources/'
-    shutil.copyfile(BASE / 'overlay/StudioGiftPreviewGrid.swift', root / pane / 'StudioGiftPreviewGrid.swift')
-    listing = pane+'GiftsListView.swift'
-    replace(root, listing,
-        '    private var starsProducts: [ProfileGiftsContext.State.StarGift]?\n',
-        '    private let studioPreviewGrid = StudioGiftPreviewGrid(frame: .zero)\n    private var starsProducts: [ProfileGiftsContext.State.StarGift]?\n')
-    replace(root, listing,
-        '        let starsOptionSize = CGSize(width: optionWidth, height: defaultOptionWidth)\n',
-        '''        let starsOptionSize = CGSize(width: optionWidth, height: defaultOptionWidth)
-        // The native owned-gift array and reference map are never changed.
-        let previewHeight = self.studioPreviewGrid.update(
-            context: self.context,
-            enabled: self.peerId == self.context.account.peerId && !self.canSelect && !self.isCollection && !self.isReordering && self.profileGifts.currentState?.filter == .All,
-            width: params.size.width,
-            sideInset: itemsSideInset,
-            columns: defaultItemsInRow,
-            tileWidth: defaultOptionWidth,
-            visibleBounds: visibleBounds.offsetBy(dx: 0.0, dy: -topInset),
-            presentationData: params.presentationData,
-            glass: self.tintsColors
-        )
-        if previewHeight > 0.0 {
-            if self.studioPreviewGrid.superview == nil { self.addSubview(self.studioPreviewGrid) }
-            self.studioPreviewGrid.frame = CGRect(x: 0.0, y: topInset, width: params.size.width, height: previewHeight)
-        } else {
-            self.studioPreviewGrid.removeFromSuperview()
-        }
-        let topInset = topInset + previewHeight
-''')
-    data = base+'PeerInfoData/Sources/PeerInfoData.swift'
-    replace(root, data,
-        '''                    if availablePanes != nil, profileGiftsContext != nil, let cachedData = peerView.cachedData as? CachedUserData {
-                        if let starGiftsCount = cachedData.starGiftsCount, starGiftsCount > 0 {
-                            availablePanes?.insert(.gifts, at: 1)
-                        }
-                    }''',
-        '''                    if availablePanes != nil, profileGiftsContext != nil {
-                        let starGiftsCount = (peerView.cachedData as? CachedUserData)?.starGiftsCount ?? 0
-                        let hasPreviews = peerView.peerId == context.account.peerId && studioHasLocalCollectiblePreviews(accountKey: String(context.account.id.int64))
-                        if starGiftsCount > 0 || hasPreviews {
-                            availablePanes?.insert(.gifts, at: 1)
-                        }
-                    }''')
-
-def apply(root):
-    version = json.loads((root / 'versions.json').read_text())
-    if version['app'] != '13.5' or version['xcode'] != '27.1':
-        raise RuntimeError('Unexpected upstream version; review before applying the overlay.')
-    peer = 'submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/'
-    v2 = 'submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/'
-    shutil.copyfile(BASE / 'overlay/ProfileStudio.swift', root / 'submodules/SettingsUI/Sources/ProfileStudio.swift')
-    # Distinct primary icon and name; leave existing Telegram assets as upstream dependencies.
-    replace(root, 'Telegram/BUILD', '    <key>CFBundleDisplayName</key>\n    <string>Telegram</string>\n    <key>CFBundleIdentifier</key>\n    <string>{telegram_bundle_id}</string>', '    <key>CFBundleDisplayName</key>\n    <string>StudioGram</string>\n    <key>CFBundleIdentifier</key>\n    <string>{telegram_bundle_id}</string>')
-    icon = root / 'Telegram/Telegram-iOS/Telegram.icon'
-    shutil.copyfile(BASE / 'overlay/StudioMark.svg', icon / 'Assets/Plane.svg')
-    definition = json.loads((icon / 'icon.json').read_text())
-    for group in definition['groups']:
-        for layer in group['layers']:
-            if layer.get('image-name') == 'Oval.svg':
-                layer['fill-specializations'] = [{'value': {'linear-gradient': ['srgb:0.21,0.12,0.43,1.0','srgb:0.06,0.08,0.19,1.0']}}, {'appearance':'dark','value':{'automatic-gradient':'srgb:0.28,0.18,0.60,1.0'}}]
-    (icon / 'icon.json').write_text(json.dumps(definition, indent=2)+'\n')
-    for path in (root/'Telegram/Telegram-iOS').glob('*.lproj/InfoPlist.strings'):
-        data = path.read_text(encoding='utf-8')
-        import re
-        updated = re.sub(r'"CFBundleDisplayName"\s*=\s*"[^"]*";', '"CFBundleDisplayName" = "StudioGram";', data)
-        if data != updated: path.write_text(updated, encoding='utf-8')
-    # Sideloading can omit app-group entitlements. Main app only: retain application sandbox
-    # and secure private keychain instead of weakening keychain accessibility or app-lock checks.
-    passcode = 'submodules/PasscodeCore/Sources/Passcode.swift'
-    replace(root, passcode, '    public let keychainScope: String?\n\n    public init(appGroupIdentifier: String, processRole: ProcessRole, biometricKeychainService: String? = nil, keychainScope: String? = nil) {','    public let keychainScope: String?\n    public let usePrivateStorage: Bool\n\n    public init(appGroupIdentifier: String, processRole: ProcessRole, biometricKeychainService: String? = nil, keychainScope: String? = nil, usePrivateStorage: Bool = false) {')
-    replace(root, passcode, '        self.keychainScope = keychainScope\n', '        self.keychainScope = keychainScope\n        self.usePrivateStorage = usePrivateStorage\n')
-    replace(root, passcode, '    public func sharedAccessGroup() throws -> String {\n        self.mutex.lock()\n        defer { self.mutex.unlock() }\n        guard let configuration = self.configuration else { throw PasscodeError.unavailable }\n        return configuration.appGroupIdentifier\n    }', '    public func sharedAccessGroup() throws -> String {\n        self.mutex.lock()\n        guard let configuration = self.configuration else {\n            self.mutex.unlock()\n            throw PasscodeError.unavailable\n        }\n        self.mutex.unlock()\n        if configuration.processRole == .mainApp && configuration.usePrivateStorage {\n            return try self.privateAccessGroup()\n        }\n        return configuration.appGroupIdentifier\n    }')
-    app = 'submodules/TelegramUI/Sources/AppDelegate.swift'
-    replace(root, app, '        try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService), privateAccessGroup: {\n            BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)\n        })\n        let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)', '        let sharedContainer = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)\n        let maybeAppGroupUrl = sharedContainer ?? (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true))\n        try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService, usePrivateStorage: sharedContainer == nil), privateAccessGroup: {\n            BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)\n        })')
-    # Disable optional extensions to fit normal Personal Team signing limits. Main app stays native arm64.
-    replace(root, 'build-system/Make/Make.py', '        if self.disable_provisioning_profiles:\n            combined_arguments += [\'--//Telegram:disableProvisioningProfiles\']', '        if self.disable_provisioning_profiles:\n            combined_arguments += [\'--//Telegram:disableProvisioningProfiles\']\n        if os.getenv("STUDIOGRAM_SIDELOAD_BUILD") == "1":\n            combined_arguments += ["--//Telegram:disableExtensions"]')
-    apply_live_profile(root)
-    apply_collectible_previews(root)
-    print('StudioGram overlay applied successfully.')
-
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('source', type=Path)
-    apply(parser.parse_args().source.resolve())
+    replace
