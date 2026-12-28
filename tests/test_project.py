@@ -51,11 +51,26 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('apply_live_profile(root)',script)
         self.assertIn('peer?.id == self.context.account.peerId',script)
         self.assertIn('component.peerId == component.context.account.peerId',script)
-        self.assertIn('Sample collectible · not owned',script)
+        self.assertIn('Collectible previews · not owned',script)
+
+    def test_native_gifts_preview_is_passive_and_separated(self):
+        script=(ROOT/'scripts/apply_overlay.py').read_text()
+        grid=(ROOT/'overlay/StudioGiftPreviewGrid.swift').read_text()
+        for required in ('GiftsListView.swift','PeerInfoData.swift','studioHasLocalCollectiblePreviews','!self.canSelect','!self.isReordering','!self.isCollection','self.profileGifts.currentState?.filter == .All'):
+            self.assertIn(required,script)
+        for required in ('subject: .preview(attributes:', 'case .originalInfo: return false','Collectible previews · not owned','isUserInteractionEnabled = false'):
+            self.assertIn(required,grid)
+        for forbidden in ('StarGiftReference','ProfileGiftsContext.State.StarGift','subject: .uniqueGift','transferGift','sendGift','resellPrice:', 'purchase'):
+            if forbidden == 'purchase':
+                self.assertNotIn('purchase(',grid)
+            else:
+                self.assertNotIn(forbidden,grid)
+        self.assertNotIn('studioDetails',script)
+        self.assertNotIn('case profileStudio',script)
 
     def test_reference_copy_is_display_only(self):
         helper=(ROOT/'overlay/StudioProfileIntegration.swift').read_text()
-        for required in ('savedToProfile', '!$0.isRefunded', '.unique(gift)', 'gift.title', 'gift.number', 'studioReferenceProfileController'):
+        for required in ('savedToProfile', '!$0.isRefunded', '.unique(gift)', 'gift.title', 'gift.number', 'studioReferenceProfileController', 'case .originalInfo: return false', 'JSONEncoder().encode(artwork)'):
             self.assertIn(required,helper)
         for forbidden in ('URLSession','transferGift','updatePeer','purchase','sendGift','gift.reference','gift.owner'):
             self.assertNotIn(forbidden,helper)
