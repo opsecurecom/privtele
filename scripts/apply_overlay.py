@@ -44,7 +44,7 @@ def apply_live_profile(root):
     for name in ('regularNavigationContentsAccentColor', 'regularNavigationContentsPrimaryColor', 'regularContentButtonForegroundColor'):
         original = next(line for line in (root / legacy_header).read_text().splitlines() if f'let {name}: UIColor =' in line)
         replace(root, legacy_header, original, original.replace('peer?.effectiveProfileColor != nil ?', '(studioAppearance != nil || peer?.effectiveProfileColor != nil) ?'))
-    replace(root, legacy_header, '            titleStringText = title\n', '            titleStringText = studioAppearance.map { ($0.name.isEmpty ? title : $0.name) + " · Preview" } ?? title\n')
+    replace(root, legacy_header, '            titleStringText = title\n', '            titleStringText = studioAppearance.map { $0.name.isEmpty ? title : $0.name + " · Preview" } ?? title\n')
     replace(root, legacy_header, '                subtitleStringText = presentationData.strings.Presence_online\n', '                subtitleStringText = studioAppearance?.status ?? presentationData.strings.Presence_online\n')
     legacy_rows = peer+'PeerInfoProfileItems.swift'
     replace(root, legacy_rows, 'import Foundation\n', 'import Foundation\nimport SettingsUI\n')
@@ -54,18 +54,18 @@ def apply_live_profile(root):
         '''    if isMyProfile, data.peer?.id == context.account.peerId {
         let accountKey = String(context.account.id.int64)
         if let look = studioProfileAppearance(accountKey: accountKey) {
-            items[.studioAppearance]!.append(PeerInfoScreenLabeledValueItem(id: "studioDetails", label: "LOCAL PREVIEW · not account data", text: look.details, textBehavior: .multiLine(maxLines: 12, enabledEntities: []), action: nil, requestLayout: interaction.requestLayout))
-            for (index, gift) in look.collectibleNames.enumerated() {
-                items[.studioAppearance]!.append(PeerInfoScreenLabeledValueItem(id: "studioGift_\\(index)", label: "Sample collectible · not owned", text: gift, action: nil, requestLayout: interaction.requestLayout))
+            if !look.collectibleNames.isEmpty {
+                let names = look.collectibleNames.prefix(3).joined(separator: " · ")
+                items[.studioAppearance]!.append(PeerInfoScreenLabeledValueItem(id: "studioCollection", label: "Collectible previews · not owned", text: names + (look.collectibleNames.count > 3 ? " …" : "") + " · See Gifts", textBehavior: .multiLine(maxLines: 3, enabledEntities: []), action: nil, requestLayout: interaction.requestLayout))
             }
         }
-        items[.studioAppearance]!.append(PeerInfoScreenDisclosureItem(id: "studioEdit", text: "Edit local appearance", icon: PresentationResourcesSettings.appearance, action: {
+        items[.studioAppearance]!.append(PeerInfoScreenDisclosureItem(id: "studioEdit", text: "Appearance…", icon: PresentationResourcesSettings.appearance, action: {
             Task { @MainActor in
                 interaction.getController()?.present(profileStudioController(accountKey: accountKey, onChange: { interaction.requestLayout(false) }), animated: true)
             }
         }))
     } else if let peer = data.peer, case let .user(user) = peer, user.botInfo == nil, peer.id != context.account.peerId, !peer.isFake, !peer.isScam {
-        items[.studioAppearance]!.append(PeerInfoScreenDisclosureItem(id: "studioCopy", text: "Copy appearance as preview", icon: PresentationResourcesSettings.appearance, action: {
+        items[.studioAppearance]!.append(PeerInfoScreenDisclosureItem(id: "studioCopy", text: "Use appearance", icon: PresentationResourcesSettings.appearance, action: {
             studioCopyPublicProfile(context: context, peer: peer, giftsContext: data.profileGiftsContext, present: { controller in
                 interaction.getController()?.present(controller, animated: true)
             })
@@ -75,12 +75,43 @@ def apply_live_profile(root):
     for section in InfoSection.allCases {''')
     # The newer profile screen renders the local theme and title in its actual header, plus labeled in-page rows.
     component = v2+'ProfileScreenComponent.swift'
-    replace(root, component, 'import Foundation\n', 'import Foundation\nimport SettingsUI\n')
+    replace(root, component, 'import Foundation\n', 'import Foundation\nimport SettingsUI\nimport PeerInfoVisualMediaPaneNode\n')
+    replace(root, component,
+        "/// The club's night as the page's card colours read it:",
+        '''private final class StudioProfileCollectibleRow: ProfileInfoRowCustomContent {
+    private let grid = StudioGiftPreviewGrid(frame: .zero)
+    var context: AccountContext?
+    var presentationData: PresentationData?
+
+    override init() {
+        super.init()
+        self.view.addSubview(self.grid)
+    }
+
+    override func measure(width: CGFloat, transition: ComponentTransition) -> CGFloat {
+        guard let context = self.context, let presentationData = self.presentationData else { return 0.0 }
+        let side: CGFloat = 16.0
+        let tile = floor((width - side * 2.0 - 20.0) / 3.0)
+        let height = self.grid.update(context: context, enabled: true, width: width,
+            sideInset: side, columns: 3, tileWidth: tile,
+            visibleBounds: CGRect(x: 0.0, y: 0.0, width: width, height: 300.0),
+            presentationData: presentationData, glass: true, maxItems: 3)
+        self.grid.frame = CGRect(x: 0.0, y: 6.0, width: width, height: height)
+        return height + 6.0
+    }
+
+    override var accessibilityValue: String? { return "Local collectible artwork previews. Not owned. See Gifts for the full preview collection." }
+}
+
+/// The club's night as the page's card colours read it:''')
+    replace(root, component,
+        '        private var actionRowActions: [String: ProfileAction] = [:]\n',
+        '        private let studioCollectibleRow = StudioProfileCollectibleRow()\n        private var actionRowActions: [String: ProfileAction] = [:]\n')
     replace(root, component,
         '            if self.avatarUpload?.mode == .custom {\n',
         '''            if self.snapshot?.isMyProfile == true, !self.isEditing, component.peerId == component.context.account.peerId, let appearance = studioProfileAppearance(accountKey: String(component.context.account.id.int64)) {
                 let currentTitle = self.snapshot?.title ?? ""
-                self.snapshot?.title = (appearance.name.isEmpty ? currentTitle : appearance.name) + " · Preview"
+                self.snapshot?.title = appearance.name.isEmpty ? currentTitle : appearance.name + " · Preview"
                 self.snapshot?.statusText = appearance.status
                 self.snapshot?.look = .colorful(ProfileBackdropColors(center: ProfileRGB(studioDisplayColor(appearance.colors[0])), edge: ProfileRGB(studioDisplayColor(appearance.colors[1])), text: .white))
             }
@@ -106,21 +137,70 @@ def apply_live_profile(root):
                     let colors = ProfileInfoCardView.textSentinels
                     if snapshot.isMyProfile, component.peerId == component.context.account.peerId {
                         if let appearance = studioProfileAppearance(accountKey: String(component.context.account.id.int64)) {
-                            studioRows.append(ProfileInfoCardView.Row(id: "studioDetails", label: "LOCAL PREVIEW · not account data", value: NSAttributedString(string: appearance.details, attributes: ProfileInfoCardView.valueAttributes(color: colors.value)), accessibilityLabel: "Local preview, " + appearance.details))
-                            for (index, gift) in appearance.collectibleNames.enumerated() {
-                                studioRows.append(ProfileInfoCardView.Row(id: "studioGift_\\(index)", label: "Sample collectible · not owned", value: NSAttributedString(string: gift, attributes: ProfileInfoCardView.valueAttributes(color: colors.value)), accessibilityLabel: "Sample collectible, " + gift))
+                            if !appearance.collectibleNames.isEmpty {
+                                self.studioCollectibleRow.context = component.context
+                                self.studioCollectibleRow.presentationData = component.presentationData
+                                studioRows.append(ProfileInfoCardView.Row(id: "studioCollection", label: "", value: NSAttributedString(), accessibilityLabel: "Collectible previews, not owned", custom: self.studioCollectibleRow))
                             }
                         }
-                        studioRows.append(ProfileInfoCardView.Row(id: "studioEdit", label: "", value: NSAttributedString(string: "Edit local appearance", attributes: ProfileInfoCardView.valueAttributes(color: colors.accentAction)), isAction: true, hasTap: true, accessibilityLabel: "Edit local appearance"))
+                        studioRows.append(ProfileInfoCardView.Row(id: "studioEdit", label: "", value: NSAttributedString(string: "Appearance…", attributes: ProfileInfoCardView.valueAttributes(color: colors.accentAction)), isAction: true, hasTap: true, accessibilityLabel: "Appearance…"))
                     } else if let peer = component.data?.peer, case let .user(user) = peer, user.botInfo == nil, peer.id != component.context.account.peerId, !peer.isFake, !peer.isScam {
-                        studioRows.append(ProfileInfoCardView.Row(id: "studioCopy", label: "", value: NSAttributedString(string: "Copy appearance as preview", attributes: ProfileInfoCardView.valueAttributes(color: colors.accentAction)), isAction: true, hasTap: true, accessibilityLabel: "Copy appearance as preview"))
+                        studioRows.append(ProfileInfoCardView.Row(id: "studioCopy", label: "", value: NSAttributedString(string: "Use appearance", attributes: ProfileInfoCardView.valueAttributes(color: colors.accentAction)), isAction: true, hasTap: true, accessibilityLabel: "Use appearance"))
                     }
                     if !studioRows.isEmpty {
-                        stackSections.insert(ProfileSectionStackView.Section(id: "studioAppearance", header: nil, rows: studioRows, footer: nil), at: 0)
+                        stackSections.append(ProfileSectionStackView.Section(id: "studioAppearance", header: nil, rows: studioRows, footer: nil))
                     }
                 }
                 // Contents of rows that are gone are dropped.
 ''')
+
+
+def apply_collectible_previews(root):
+    """Render a separately labeled, passive preview section inside the existing Gifts pane."""
+    base = 'submodules/TelegramUI/Components/PeerInfo/'
+    pane = base+'PeerInfoVisualMediaPaneNode/Sources/'
+    shutil.copyfile(BASE / 'overlay/StudioGiftPreviewGrid.swift', root / pane / 'StudioGiftPreviewGrid.swift')
+    listing = pane+'GiftsListView.swift'
+    replace(root, listing,
+        '    private var starsProducts: [ProfileGiftsContext.State.StarGift]?\n',
+        '    private let studioPreviewGrid = StudioGiftPreviewGrid(frame: .zero)\n    private var starsProducts: [ProfileGiftsContext.State.StarGift]?\n')
+    replace(root, listing,
+        '        let starsOptionSize = CGSize(width: optionWidth, height: defaultOptionWidth)\n',
+        '''        let starsOptionSize = CGSize(width: optionWidth, height: defaultOptionWidth)
+        // The native owned-gift array and reference map are never changed.
+        let previewHeight = self.studioPreviewGrid.update(
+            context: self.context,
+            enabled: self.peerId == self.context.account.peerId && !self.canSelect && !self.isCollection && !self.isReordering && self.profileGifts.currentState?.filter == .All,
+            width: params.size.width,
+            sideInset: itemsSideInset,
+            columns: defaultItemsInRow,
+            tileWidth: defaultOptionWidth,
+            visibleBounds: visibleBounds.offsetBy(dx: 0.0, dy: -topInset),
+            presentationData: params.presentationData,
+            glass: self.tintsColors
+        )
+        if previewHeight > 0.0 {
+            if self.studioPreviewGrid.superview == nil { self.addSubview(self.studioPreviewGrid) }
+            self.studioPreviewGrid.frame = CGRect(x: 0.0, y: topInset, width: params.size.width, height: previewHeight)
+        } else {
+            self.studioPreviewGrid.removeFromSuperview()
+        }
+        let topInset = topInset + previewHeight
+''')
+    data = base+'PeerInfoData/Sources/PeerInfoData.swift'
+    replace(root, data,
+        '''                    if availablePanes != nil, profileGiftsContext != nil, let cachedData = peerView.cachedData as? CachedUserData {
+                        if let starGiftsCount = cachedData.starGiftsCount, starGiftsCount > 0 {
+                            availablePanes?.insert(.gifts, at: 1)
+                        }
+                    }''',
+        '''                    if availablePanes != nil, profileGiftsContext != nil {
+                        let starGiftsCount = (peerView.cachedData as? CachedUserData)?.starGiftsCount ?? 0
+                        let hasPreviews = peerView.peerId == context.account.peerId && studioHasLocalCollectiblePreviews(accountKey: String(context.account.id.int64))
+                        if starGiftsCount > 0 || hasPreviews {
+                            availablePanes?.insert(.gifts, at: 1)
+                        }
+                    }''')
 
 def apply(root):
     version = json.loads((root / 'versions.json').read_text())
@@ -128,12 +208,6 @@ def apply(root):
         raise RuntimeError('Unexpected upstream version; review before applying the overlay.')
     peer = 'submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/'
     v2 = 'submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/'
-    replace(root, peer+'PeerInfoScreen.swift', '    case appearance\n    case language\n', '    case appearance\n    case profileStudio\n    case language\n')
-    replace(root, peer+'PeerInfoSettingsItems.swift', '        interaction.openSettings(.appearance)\n    }))', '        interaction.openSettings(.appearance)\n    }))\n    items[.advanced]!.append(PeerInfoScreenDisclosureItem(id: 8731, text: "Profile Studio", icon: PresentationResourcesSettings.appearance, action: {\n        interaction.openSettings(.profileStudio)\n    }))')
-    replace(root, peer+'PeerInfoScreenSettingsActions.swift', '        case .appearance:\n            push(themeSettingsController(context: self.context))', '        case .appearance:\n            push(themeSettingsController(context: self.context))\n        case .profileStudio:\n            Task { @MainActor [weak self] in\n                guard let self else { return }\n                self.controller?.present(profileStudioController(accountKey: String(self.context.account.id.int64)), animated: true)\n            }')
-    replace(root, v2+'SettingsActions.swift', '    case appearance\n    case language\n', '    case appearance\n    case profileStudio\n    case language\n')
-    replace(root, v2+'SettingsActions.swift', '        case .appearance:\n            self.trimPush(themeSettingsController(context: context))','        case .appearance:\n            self.trimPush(themeSettingsController(context: context))\n        case .profileStudio:\n            Task { @MainActor [weak self] in\n                guard let self else { return }\n                self.present(profileStudioController(accountKey: String(self.context.account.id.int64)), animated: true)\n            }')
-    replace(root, v2+'SettingsRowViews.swift','                    cardRows.append(disclosure("appearance", icon: PresentationResourcesSettings.appearance, title: strings.Settings_Appearance, destination: .appearance))','                    cardRows.append(disclosure("appearance", icon: PresentationResourcesSettings.appearance, title: strings.Settings_Appearance, destination: .appearance))\n                    cardRows.append(disclosure("profileStudio", icon: PresentationResourcesSettings.appearance, title: "Profile Studio", destination: .profileStudio))')
     shutil.copyfile(BASE / 'overlay/ProfileStudio.swift', root / 'submodules/SettingsUI/Sources/ProfileStudio.swift')
     # Distinct primary icon and name; leave existing Telegram assets as upstream dependencies.
     replace(root, 'Telegram/BUILD', '    <key>CFBundleDisplayName</key>\n    <string>Telegram</string>\n    <key>CFBundleIdentifier</key>\n    <string>{telegram_bundle_id}</string>', '    <key>CFBundleDisplayName</key>\n    <string>StudioGram</string>\n    <key>CFBundleIdentifier</key>\n    <string>{telegram_bundle_id}</string>')
@@ -161,6 +235,7 @@ def apply(root):
     # Disable optional extensions to fit normal Personal Team signing limits. Main app stays native arm64.
     replace(root, 'build-system/Make/Make.py', '        if self.disable_provisioning_profiles:\n            combined_arguments += [\'--//Telegram:disableProvisioningProfiles\']', '        if self.disable_provisioning_profiles:\n            combined_arguments += [\'--//Telegram:disableProvisioningProfiles\']\n        if os.getenv("STUDIOGRAM_SIDELOAD_BUILD") == "1":\n            combined_arguments += ["--//Telegram:disableExtensions"]')
     apply_live_profile(root)
+    apply_collectible_previews(root)
     print('StudioGram overlay applied successfully.')
 
 if __name__ == '__main__':
