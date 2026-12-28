@@ -68,11 +68,32 @@ class ProjectTests(unittest.TestCase):
         self.assertNotIn('studioDetails',script)
         self.assertNotIn('case profileStudio',script)
 
-    def test_reference_copy_is_display_only(self):
+    def test_reference_lookup_is_display_only(self):
         helper=(ROOT/'overlay/StudioProfileIntegration.swift').read_text()
-        for required in ('savedToProfile', '!$0.isRefunded', '.unique(gift)', 'gift.title', 'gift.number', 'studioReferenceProfileController', 'case .originalInfo: return false', 'JSONEncoder().encode(artwork)'):
+        for required in ('getUniqueStarGift(slug:', 'resolvePeerByName(name:', 'gift.title', 'gift.number', 'case .originalInfo: return false', 'JSONEncoder().encode(artwork)'):
             self.assertIn(required,helper)
-        for forbidden in ('URLSession','transferGift','updatePeer','purchase','sendGift','gift.reference','gift.owner'):
+        for forbidden in ('URLSession','transferGift','updatePeer','purchase','sendGift','gift.reference','gift.owner','user.firstName','user.phone','user.username'):
             self.assertNotIn(forbidden,helper)
+
+    def test_editor_compatibility_and_custom_colors(self):
+        editor=(ROOT/'overlay/ProfileStudio.swift').read_text()
+        for required in ('var username: String?','var phone: String?','PHPickerViewController','ColorPicker("Center color"','ColorPicker("Edge color"','lookupPalette','lookupArtwork'):
+            self.assertIn(required,editor)
+        self.assertNotIn('PhotosPickerItem',editor)
+
+    def test_appearance_entry_is_explicit_and_profile_actions_removed(self):
+        script=(ROOT/'scripts/apply_overlay.py').read_text()
+        for required in ('ThemeSettingsController.swift','Local profile appearance','apply_appearance_settings_entry(root)','presentDetail ='):
+            self.assertIn(required,script)
+        for forbidden in ('PrivacySettings*.swift','studioCopy','studioEdit','apply_hidden_settings_entry'):
+            self.assertNotIn(forbidden,script)
+
+    def test_gift_detail_has_no_private_type_in_public_api(self):
+        grid=(ROOT/'overlay/StudioGiftPreviewGrid.swift').read_text()
+        self.assertIn('let serial: String?',grid)
+        self.assertIn('private final class StudioGiftDetailSheet',grid)
+        self.assertIn('presentDetail?(StudioGiftDetailSheet(item:',grid)
+        self.assertNotIn('public var onTap: ((StudioGiftPreview)',grid)
+        self.assertNotIn('Owned by',grid)
 
 if __name__=='__main__': unittest.main()
