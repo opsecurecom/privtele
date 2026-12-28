@@ -16,8 +16,6 @@ def apply_live_profile(root):
     """Install presentation-only changes on the real legacy and v2 profile pages."""
     peer = 'submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/'
     v2 = 'submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/'
-    for module in (peer, v2):
-        shutil.copyfile(BASE / 'overlay/StudioProfileIntegration.swift', root / module / 'StudioProfileIntegration.swift')
     legacy_header = peer+'PeerInfoHeaderNode.swift'
     replace(root, legacy_header, 'import Foundation\n', 'import Foundation\nimport SettingsUI\n')
     replace(root, legacy_header,
@@ -58,12 +56,7 @@ def apply_live_profile(root):
                 items[.studioAppearance]!.append(PeerInfoScreenLabeledValueItem(id: "studioCollection", label: "Collectible previews · not owned", text: names + (look.collectibleNames.count > 3 ? " …" : "") + " · See Gifts", textBehavior: .multiLine(maxLines: 3, enabledEntities: []), action: nil, requestLayout: interaction.requestLayout))
             }
         }
-    } else if let peer = data.peer, case let .user(user) = peer, user.botInfo == nil, peer.id != context.account.peerId, !peer.isFake, !peer.isScam {
-        items[.studioAppearance]!.append(PeerInfoScreenDisclosureItem(id: "studioCopy", text: "Use appearance", icon: PresentationResourcesSettings.appearance, action: {
-            studioCopyPublicProfile(context: context, peer: peer, giftsContext: data.profileGiftsContext, present: { controller in
-                interaction.getController()?.present(controller, animated: true)
-            })
-        }))
+
     }
     var result: [(AnyHashable, [PeerInfoScreenItem])] = []
     for section in InfoSection.allCases {''')
@@ -111,19 +104,9 @@ def apply_live_profile(root):
             if self.avatarUpload?.mode == .custom {
 ''')
     replace(root, component,
-        '                if let action = self.actionRowActions[id] {\n                    self.controller?.actionRouter.perform(action, source: .row(id, view))\n',
-        '''                if id == "studioCopy", let component = self.component, let peer = component.data?.peer {
-                    studioCopyPublicProfile(context: component.context, peer: peer, giftsContext: component.data?.profileGiftsContext, present: { [weak self] controller in
-                        self?.controller?.present(controller, animated: true)
-                    })
-                } else if let action = self.actionRowActions[id] {
-                    self.controller?.actionRouter.perform(action, source: .row(id, view))
-''')
-    replace(root, component,
         '                // Contents of rows that are gone are dropped.\n',
         '''                if !self.isEditing && !snapshot.isMediaOnly {
                     var studioRows: [ProfileInfoCardView.Row] = []
-                    let colors = ProfileInfoCardView.textSentinels
                     if snapshot.isMyProfile, component.peerId == component.context.account.peerId {
                         if let appearance = studioProfileAppearance(accountKey: String(component.context.account.id.int64)) {
                             if !appearance.collectibleNames.isEmpty {
@@ -132,8 +115,7 @@ def apply_live_profile(root):
                                 studioRows.append(ProfileInfoCardView.Row(id: "studioCollection", label: "", value: NSAttributedString(), accessibilityLabel: "Collectible previews, not owned", custom: self.studioCollectibleRow))
                             }
                         }
-                    } else if let peer = component.data?.peer, case let .user(user) = peer, user.botInfo == nil, peer.id != component.context.account.peerId, !peer.isFake, !peer.isScam {
-                        studioRows.append(ProfileInfoCardView.Row(id: "studioCopy", label: "", value: NSAttributedString(string: "Use appearance", attributes: ProfileInfoCardView.valueAttributes(color: colors.accentAction)), isAction: true, hasTap: true, accessibilityLabel: "Use appearance"))
+
                     }
                     if !studioRows.isEmpty {
                         stackSections.append(ProfileSectionStackView.Section(id: "studioAppearance", header: nil, rows: studioRows, footer: nil))
@@ -168,6 +150,9 @@ def apply_collectible_previews(root):
             glass: self.tintsColors
         )
         if previewHeight > 0.0 {
+            self.studioPreviewGrid.presentDetail = { [weak self] controller in
+                self?.parentController?.present(controller, animated: true)
+            }
             if self.studioPreviewGrid.superview == nil { self.addSubview(self.studioPreviewGrid) }
             self.studioPreviewGrid.frame = CGRect(x: 0.0, y: topInset, width: params.size.width, height: previewHeight)
         } else {
@@ -190,41 +175,53 @@ def apply_collectible_previews(root):
                         }
                     }''')
 
-def apply_hidden_settings_entry(root):
-    """Add a low-traffic Settings entry that opens the local profile studio.
-    Anchor: first 'entries.append(.section)' in the privacy settings screen.
-    Fails closed if the upstream file has moved."""
-    settings_root = root / 'submodules/SettingsUI/Sources'
-    candidates = list(settings_root.glob('**/PrivacySettings*.swift'))
-    if not candidates:
-        raise RuntimeError('No PrivacySettings*.swift found under submodules/SettingsUI/Sources — paste the tree and I will match the anchor.')
-    privacy = candidates[0]
-    relative = privacy.relative_to(root).as_posix()
-    data = privacy.read_text(encoding='utf-8')
-    anchor = 'entries.append(.section)'
-    if data.count(anchor) < 1:
-        raise RuntimeError(f'{relative}: no {anchor!r} anchor found — paste the file and I will match it.')
-    data = data.replace(
-        anchor,
-        '''entries.append(.section)
-        entries.append(.custom({ theme, strings, present in
-            return SettingsDisclosureItem(id: "studioDisplay", text: "Display", action: {
-                let accountKey = String((present as AnyObject).hashValue) // replaced below
-                present(profileStudioController(accountKey: accountKey, onChange: {}))
-            })
-        }))''', 1)
-    privacy.write_text(data, encoding='utf-8')
-    # The account key must come from the settings screen's real context. Patch the
-    # call site to bind it before the entry is created.
-    replace(root, relative,
-        '                let accountKey = String((present as AnyObject).hashValue) // replaced below\n',
-        '                let accountKey = self.accountKey\n')
+def apply_appearance_settings_entry(root):
+    """Add an explicitly labeled local customization row to native Appearance settings."""
+    relative = 'submodules/SettingsUI/Sources/Themes/ThemeSettingsController.swift'
+    replace(root, relative, '    let openNameColorSettings: () -> Void\n',
+        '    let openNameColorSettings: () -> Void\n    let openLocalAppearance: () -> Void\n')
+    replace(root, relative, '        openNameColorSettings: @escaping () -> Void,\n',
+        '        openNameColorSettings: @escaping () -> Void,\n        openLocalAppearance: @escaping () -> Void,\n')
+    replace(root, relative, '        self.openNameColorSettings = openNameColorSettings\n',
+        '        self.openNameColorSettings = openNameColorSettings\n        self.openLocalAppearance = openLocalAppearance\n')
+    replace(root, relative, '    case showNextMediaOnTapInfo(PresentationTheme, String)\n',
+        '    case showNextMediaOnTapInfo(PresentationTheme, String)\n    case localAppearance(PresentationTheme)\n')
+    replace(root, relative, 'case .otherHeader, .sendWithCmdEnter, .showNextMediaOnTap, .showNextMediaOnTapInfo:',
+        'case .otherHeader, .sendWithCmdEnter, .showNextMediaOnTap, .showNextMediaOnTapInfo, .localAppearance:')
+    replace(root, relative, '        case .showNextMediaOnTapInfo:\n            return 18\n',
+        '        case .showNextMediaOnTapInfo:\n            return 18\n        case .localAppearance:\n            return 19\n')
+    replace(root, relative, '            case let .otherHeader(lhsTheme, lhsText):\n',
+        '            case let .localAppearance(lhsTheme):\n                if case let .localAppearance(rhsTheme) = rhs { return lhsTheme === rhsTheme }\n                return false\n            case let .otherHeader(lhsTheme, lhsText):\n')
+    replace(root, relative, '            case let .otherHeader(_, text):\n',
+        '''            case .localAppearance:
+                return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: "Local profile appearance", label: "", sectionId: self.section, style: .blocks, action: { arguments.openLocalAppearance() })
+            case let .otherHeader(_, text):
+''')
+    replace(root, relative, '    entries.append(.showNextMediaOnTapInfo(presentationData.theme, strings.Appearance_ShowNextMediaOnTapInfo))\n',
+        '    entries.append(.showNextMediaOnTapInfo(presentationData.theme, strings.Appearance_ShowNextMediaOnTapInfo))\n    entries.append(.localAppearance(presentationData.theme))\n')
+    replace(root, relative, '    var pushControllerImpl: ((ViewController) -> Void)?\n',
+        '    var pushControllerImpl: ((ViewController) -> Void)?\n    var presentStudioImpl: (() -> Void)?\n')
+    replace(root, relative, '    }, selectAccentColor: { accentColor in\n',
+        '    }, openLocalAppearance: { presentStudioImpl?()\n    }, selectAccentColor: { accentColor in\n')
+    replace(root, relative, '    controller.alwaysSynchronous = true\n',
+        '''    controller.alwaysSynchronous = true
+    presentStudioImpl = { [weak controller] in
+        Task { @MainActor in
+            controller?.present(profileStudioController(accountKey: String(context.account.id.int64), lookupArtwork: { input, completion in
+                studioLookupPublicArtwork(context: context, input: input, completion: completion)
+            }, lookupPalette: { input, completion in
+                studioLookupPublicPalette(context: context, input: input, completion: completion)
+            }), animated: true)
+        }
+    }
+''')
 
 def apply(root):
     version = json.loads((root / 'versions.json').read_text())
     if version['app'] != '13.5' or version['xcode'] != '27.1':
         raise RuntimeError('Unexpected upstream version; review before applying the overlay.')
     shutil.copyfile(BASE / 'overlay/ProfileStudio.swift', root / 'submodules/SettingsUI/Sources/ProfileStudio.swift')
+    shutil.copyfile(BASE / 'overlay/StudioProfileIntegration.swift', root / 'submodules/SettingsUI/Sources/StudioProfileIntegration.swift')
     replace(root, 'Telegram/BUILD', '    <key>CFBundleDisplayName</key>\n    <string>Telegram</string>\n    <key>CFBundleIdentifier</key>\n    <string>{telegram_bundle_id}</string>', '    <key>CFBundleDisplayName</key>\n    <string>StudioGram</string>\n    <key>CFBundleIdentifier</key>\n    <string>{telegram_bundle_id}</string>')
     icon = root / 'Telegram/Telegram-iOS/Telegram.icon'
     shutil.copyfile(BASE / 'overlay/StudioMark.svg', icon / 'Assets/Plane.svg')
@@ -247,7 +244,7 @@ def apply(root):
     replace(root, 'build-system/Make/Make.py', '        if self.disable_provisioning_profiles:\n            combined_arguments += [\'--//Telegram:disableProvisioningProfiles\']', '        if self.disable_provisioning_profiles:\n            combined_arguments += [\'--//Telegram:disableProvisioningProfiles\']\n        if os.getenv("STUDIOGRAM_SIDELOAD_BUILD") == "1":\n            combined_arguments += ["--//Telegram:disableExtensions"]')
     apply_live_profile(root)
     apply_collectible_previews(root)
-    apply_hidden_settings_entry(root)
+    apply_appearance_settings_entry(root)
     print('StudioGram overlay applied successfully.')
 
 if __name__ == '__main__':
