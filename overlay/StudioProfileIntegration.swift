@@ -19,16 +19,24 @@ func studioCopyPublicProfile(context: AccountContext, peer: EnginePeer, giftsCon
         colors = nil
     }
     let accountKey = String(context.account.id.int64)
-    let show: ([(title: String, number: String)], Bool) -> Void = { names, loaded in
+    let show: ([StudioPublicGiftArtwork], Bool) -> Void = { names, loaded in
         Task { @MainActor in
             present(studioReferenceProfileController(accountKey: accountKey, colors: colors, collectibles: names, giftsLoaded: loaded))
         }
     }
     guard let giftsContext else { show([], false); return }
     let _ = (giftsContext.state |> take(1) |> deliverOnMainQueue).startStandalone(next: { state in
-        let names: [(title: String, number: String)] = state.gifts.filter { $0.savedToProfile && !$0.isRefunded }.compactMap { item in
+        let names: [StudioPublicGiftArtwork] = state.gifts.filter { $0.savedToProfile && !$0.isRefunded }.compactMap { item in
             guard case let .unique(gift) = item.gift else { return nil }
-            return (title: gift.title, number: String(gift.number))
+            let artwork = gift.attributes.filter { attribute in
+                switch attribute {
+                case .model, .pattern, .backdrop: return true
+                case .originalInfo: return false
+                }
+            }
+            let encoded = try? JSONEncoder().encode(artwork)
+            let payload = encoded.flatMap { $0.count <= 512_000 ? $0 : nil }
+            return (title: gift.title, number: String(gift.number), attributes: payload)
         }
         switch state.dataState {
         case .ready: show(Array(names.prefix(50)), true)
