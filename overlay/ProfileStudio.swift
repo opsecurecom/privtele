@@ -82,7 +82,7 @@ public func studioProfileAppearance(accountKey: String) -> StudioProfileAppearan
     let name = String(rawName.prefix(64)).trimmingCharacters(in: .whitespacesAndNewlines)
     let username = String((draft.username ?? "").prefix(32)).trimmingCharacters(in: .whitespacesAndNewlines)
     let phone = String((draft.phone ?? "").prefix(24)).trimmingCharacters(in: .whitespacesAndNewlines)
-    let status = "LOCAL PREVIEW" + (draft.emoji.isEmpty ? "" : " · " + String(draft.emoji.prefix(8)))
+    let status = "Local" + (draft.emoji.isEmpty ? "" : " · " + String(draft.emoji.prefix(8)))
     return StudioProfileAppearance(
         name: name,
         status: status,
@@ -95,12 +95,20 @@ public func studioProfileAppearance(accountKey: String) -> StudioProfileAppearan
 
 // The encoded artwork contains only public display attributes, never complete gift records.
 public typealias StudioPublicGiftArtwork = (title: String, number: String, attributes: Data?)
+public struct StudioPublicProfileLook {
+    public let colors: [UInt32]?
+    public let artworks: [StudioPublicGiftArtwork]?
+    public init(colors: [UInt32]?, artworks: [StudioPublicGiftArtwork]?) {
+        self.colors = colors
+        self.artworks = artworks
+    }
+}
 
 private struct StudioView: View {
     private let store: StudioStore
     private let onChange: () -> Void
     private let lookupArtwork: (String, @escaping (StudioPublicGiftArtwork?) -> Void) -> Void
-    private let lookupPalette: (String, @escaping ([UInt32]?) -> Void) -> Void
+    private let lookupProfile: (String, @escaping (StudioPublicProfileLook?) -> Void) -> Void
     @State private var draft: StudioDraft
     @State private var confirmReset = false
     @State private var giftName = ""
@@ -113,8 +121,8 @@ private struct StudioView: View {
     @State private var paletteStatus = ""
     @State private var lookingUpPalette = false
 
-    init(accountKey: String, onChange: @escaping () -> Void, lookupArtwork: @escaping (String, @escaping (StudioPublicGiftArtwork?) -> Void) -> Void, lookupPalette: @escaping (String, @escaping ([UInt32]?) -> Void) -> Void) {
-        self.lookupPalette = lookupPalette
+    init(accountKey: String, onChange: @escaping () -> Void, lookupArtwork: @escaping (String, @escaping (StudioPublicGiftArtwork?) -> Void) -> Void, lookupProfile: @escaping (String, @escaping (StudioPublicProfileLook?) -> Void) -> Void) {
+        self.lookupProfile = lookupProfile
         self.lookupArtwork = lookupArtwork
         let store = StudioStore(accountKey: accountKey)
         self.store = store
@@ -180,18 +188,30 @@ private struct StudioView: View {
             }
             ColorPicker("Center color", selection: colorField(0), supportsOpacity: false)
             ColorPicker("Edge color", selection: colorField(1), supportsOpacity: false)
-            TextField("Public @username for colors", text: $paletteUsername).textInputAutocapitalization(.never).autocorrectionDisabled()
-            Button(lookingUpPalette ? "Looking up colors…" : "Import public colors") {
+            TextField("Public @username", text: $paletteUsername).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Text("Imports available public colors and collectible art without copying account details or ownership.").font(.footnote).foregroundColor(.secondary)
+            Button(lookingUpPalette ? "Importing…" : "Import public appearance") {
                 lookingUpPalette = true
                 paletteStatus = ""
-                lookupPalette(paletteUsername) { colors in
+                lookupProfile(paletteUsername) { look in
                     lookingUpPalette = false
-                    guard let colors, colors.count == 2 else { paletteStatus = "No public colors available."; return }
+                    guard let look else { paletteStatus = "Public profile unavailable."; return }
                     var value = draft
-                    value.copiedColors = colors
-                    value.theme = "Copied colors"
+                    if let colors = look.colors, colors.count == 2 {
+                        value.copiedColors = colors
+                        value.theme = "Copied colors"
+                    }
+                    if let artworks = look.artworks {
+                        var seen = Set(value.gifts.map { $0.title + "#" + $0.serial })
+                        for artwork in artworks where value.gifts.count < 50 {
+                            let key = artwork.title + "#" + artwork.number
+                            if seen.insert(key).inserted {
+                                value.gifts.append(StudioGift(title: String(artwork.title.prefix(64)), serial: String(artwork.number.prefix(20)), artwork: "🎁", attributes: artwork.attributes))
+                            }
+                        }
+                    }
                     commit(value)
-                    paletteStatus = "Public colors imported."
+                    paletteStatus = look.artworks == nil ? "Colors imported; artwork lookup unavailable." : "Public colors and available collectible artwork imported."
                 }
             }.disabled(lookingUpPalette || paletteUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             if !paletteStatus.isEmpty { Text(paletteStatus).font(.footnote).foregroundColor(.secondary) }
@@ -324,7 +344,7 @@ private struct StudioPhotoPicker: UIViewControllerRepresentable {
 }
 
 private final class StudioHostController: UIHostingController<StudioView> {
-    init(accountKey: String, onChange: @escaping () -> Void, lookupArtwork: @escaping (String, @escaping (StudioPublicGiftArtwork?) -> Void) -> Void, lookupPalette: @escaping (String, @escaping ([UInt32]?) -> Void) -> Void) { super.init(rootView: StudioView(accountKey: accountKey, onChange: onChange, lookupArtwork: lookupArtwork, lookupPalette: lookupPalette)) }
+    init(accountKey: String, onChange: @escaping () -> Void, lookupArtwork: @escaping (String, @escaping (StudioPublicGiftArtwork?) -> Void) -> Void, lookupProfile: @escaping (String, @escaping (StudioPublicProfileLook?) -> Void) -> Void) { super.init(rootView: StudioView(accountKey: accountKey, onChange: onChange, lookupArtwork: lookupArtwork, lookupProfile: lookupProfile)) }
     @MainActor required dynamic init?(coder aDecoder: NSCoder) { return nil }
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -334,8 +354,8 @@ private final class StudioHostController: UIHostingController<StudioView> {
     @objc private func closeStudio() { dismiss(animated: true) }
 }
 
-@MainActor public func profileStudioController(accountKey: String, onChange: @escaping () -> Void = {}, lookupArtwork: @escaping (String, @escaping (StudioPublicGiftArtwork?) -> Void) -> Void = { _, completion in completion(nil) }, lookupPalette: @escaping (String, @escaping ([UInt32]?) -> Void) -> Void = { _, completion in completion(nil) }) -> UIViewController {
-    let navigation = UINavigationController(rootViewController: StudioHostController(accountKey: accountKey, onChange: onChange, lookupArtwork: lookupArtwork, lookupPalette: lookupPalette))
+@MainActor public func profileStudioController(accountKey: String, onChange: @escaping () -> Void = {}, lookupArtwork: @escaping (String, @escaping (StudioPublicGiftArtwork?) -> Void) -> Void = { _, completion in completion(nil) }, lookupProfile: @escaping (String, @escaping (StudioPublicProfileLook?) -> Void) -> Void = { _, completion in completion(nil) }) -> UIViewController {
+    let navigation = UINavigationController(rootViewController: StudioHostController(accountKey: accountKey, onChange: onChange, lookupArtwork: lookupArtwork, lookupProfile: lookupProfile))
     navigation.modalPresentationStyle = .pageSheet
     return navigation
 }

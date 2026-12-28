@@ -36,9 +36,17 @@ public func studioHasLocalCollectiblePreviews(accountKey: String) -> Bool {
 // purchase, transfer, pin or reorder a real gift.
 private final class StudioGiftDetailSheet: UIViewController {
     private let item: StudioGiftPreview
+    private let attributes: [StarGift.UniqueGift.Attribute]
+    private let context: AccountContext
+    private let presentationData: PresentationData
+    private let artHost = UIView()
+    private let animatedArt = ComponentView<Empty>()
 
-    init(item: StudioGiftPreview) {
+    init(item: StudioGiftPreview, attributes: [StarGift.UniqueGift.Attribute], context: AccountContext, presentationData: PresentationData) {
         self.item = item
+        self.attributes = attributes
+        self.context = context
+        self.presentationData = presentationData
         super.init(nibName: nil, bundle: nil)
         self.modalPresentationStyle = .pageSheet
     }
@@ -56,16 +64,27 @@ private final class StudioGiftDetailSheet: UIViewController {
         artLabel.font = .systemFont(ofSize: 96)
         artLabel.textAlignment = .center
         let serialLabel = UILabel()
-        serialLabel.text = item.serial.map { $0.isEmpty ? "Local collectible preview" : "Public reference #\($0)" } ?? "Local collectible preview"
+        serialLabel.text = item.serial.map { $0.isEmpty ? "Decorative artwork" : "#\($0)" } ?? "Decorative artwork"
         serialLabel.font = .systemFont(ofSize: 13)
         serialLabel.textColor = .secondaryLabel
         serialLabel.textAlignment = .center
         let ownerLabel = UILabel()
-        ownerLabel.text = "Artwork reference · not owned"
+        ownerLabel.text = "Local artwork · not owned"
         ownerLabel.font = .systemFont(ofSize: 13)
         ownerLabel.textColor = .secondaryLabel
         ownerLabel.textAlignment = .center
-        let stack = UIStackView(arrangedSubviews: [artLabel, titleLabel, serialLabel, ownerLabel])
+        let hasModel = self.attributes.contains { if case .model = $0 { return true }; return false }
+        let artworkView: UIView
+        if hasModel {
+            self.artHost.widthAnchor.constraint(equalToConstant: 210).isActive = true
+            self.artHost.heightAnchor.constraint(equalToConstant: 210).isActive = true
+            self.artHost.isUserInteractionEnabled = false
+            artworkView = self.artHost
+        } else {
+            artworkView = artLabel
+        }
+        let stack = UIStackView(arrangedSubviews: [artworkView, titleLabel, serialLabel, ownerLabel])
+        stack.alignment = .center
         stack.axis = .vertical
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -86,6 +105,31 @@ private final class StudioGiftDetailSheet: UIViewController {
             close.centerXAnchor.constraint(equalTo: view.centerXAnchor)
         ])
     }
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard artHost.superview != nil, artHost.bounds.width > 0 else { return }
+        let _ = animatedArt.update(
+            transition: .immediate,
+            component: AnyComponent(GiftItemComponent(
+                context: context,
+                style: .glass,
+                theme: presentationData.theme,
+                strings: presentationData.strings,
+                subject: .preview(attributes: attributes, rarity: nil),
+                mode: .profile,
+                allowAnimations: !UIAccessibility.isReduceMotionEnabled,
+                glassBackground: true
+            )),
+            environment: {},
+            containerSize: artHost.bounds.size
+        )
+        if let art = animatedArt.view {
+            if art.superview == nil { artHost.addSubview(art) }
+            art.frame = artHost.bounds
+            art.isUserInteractionEnabled = false
+        }
+    }
+
     @objc private func dismissSheet() { dismiss(animated: true) }
 }
 
@@ -100,6 +144,8 @@ public final class StudioGiftPreviewGrid: UIView {
     private var fallbackTiles: [Int: UIView] = [:]
     private var labels: [Int: UILabel] = [:]
     private var visibleFrames: [Int: CGRect] = [:]
+    private var detailContext: AccountContext?
+    private var detailPresentationData: PresentationData?
     public var presentDetail: ((UIViewController) -> Void)?
 
     public override init(frame: CGRect) {
@@ -109,7 +155,7 @@ public final class StudioGiftPreviewGrid: UIView {
         tap.cancelsTouchesInView = false
         self.addGestureRecognizer(tap)
         self.heading.font = UIFont.systemFont(ofSize: 13.0, weight: .semibold)
-        self.heading.text = "Collectible previews · not owned"
+        self.heading.text = "Local collection · not owned"
         self.heading.isAccessibilityElement = true
         self.addSubview(self.heading)
     }
@@ -117,6 +163,8 @@ public final class StudioGiftPreviewGrid: UIView {
     public required init?(coder: NSCoder) { return nil }
 
     public func update(context: AccountContext, enabled: Bool, width: CGFloat, sideInset: CGFloat, columns: Int, tileWidth: CGFloat, visibleBounds: CGRect, presentationData: PresentationData, glass: Bool, maxItems: Int = 50) -> CGFloat {
+        self.detailContext = context
+        self.detailPresentationData = presentationData
         let storedData = enabled ? UserDefaults.standard.data(forKey: "studiogram.local.preview.v1." + String(context.account.id.int64)) : nil
         if storedData != self.storedData {
             self.storedData = storedData
@@ -225,7 +273,10 @@ public final class StudioGiftPreviewGrid: UIView {
             label.textColor = accent
             label.textAlignment = .center
             label.lineBreakMode = .byTruncatingTail
-            label.text = "Preview · " + String(item.title.prefix(64))
+            label.text = String(item.title.prefix(64))
+            if let serial = item.serial, !serial.isEmpty, modelExists {
+                label.text = String(item.title.prefix(64)) + " #" + String(serial.prefix(20))
+            }
             label.accessibilityLabel = item.title + ", local collectible preview, not owned"
             label.frame = CGRect(x: frame.minX, y: tileFrame.maxY, width: frame.width, height: 22)
         }
@@ -245,6 +296,7 @@ public final class StudioGiftPreviewGrid: UIView {
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
         let point = recognizer.location(in: self)
         guard let index = self.visibleFrames.first(where: { $0.value.contains(point) })?.key, self.data.indices.contains(index) else { return }
-        self.presentDetail?(StudioGiftDetailSheet(item: self.data[index]))
+        guard let context = self.detailContext, let presentation = self.detailPresentationData, self.attributes.indices.contains(index) else { return }
+        self.presentDetail?(StudioGiftDetailSheet(item: self.data[index], attributes: self.attributes[index], context: context, presentationData: presentation))
     }
 }
