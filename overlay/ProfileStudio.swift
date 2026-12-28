@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import SwiftUI
+import PhotosUI
 
 // Only cosmetic preferences. No connection to account identity, ownership, or payments.
 private struct StudioGift: Codable, Equatable, Identifiable {
@@ -14,6 +15,9 @@ private struct StudioGift: Codable, Equatable, Identifiable {
 private struct StudioDraft: Codable, Equatable {
     var name = ""
     var emoji = ""
+    var username = ""
+    var phone = ""
+    var photoData: Data? = nil
     var theme = "Midnight"
     var gifts: [StudioGift] = []
     var showOnProfile: Bool? = true
@@ -42,6 +46,9 @@ private struct StudioStore {
 public struct StudioProfileAppearance {
     public let name: String
     public let status: String
+    public let username: String
+    public let phone: String
+    public let photoData: Data?
     public let collectibleNames: [String]
     public let colors: [UInt32]
 }
@@ -71,8 +78,17 @@ public func studioProfileAppearance(accountKey: String) -> StudioProfileAppearan
     guard let draft = StudioStore(accountKey: accountKey).saved(), draft.showOnProfile != false else { return nil }
     let rawName = draft.name == "Studio profile" ? "" : draft.name
     let name = String(rawName.prefix(64)).trimmingCharacters(in: .whitespacesAndNewlines)
+    let username = String(draft.username.prefix(32)).trimmingCharacters(in: .whitespacesAndNewlines)
+    let phone = String(draft.phone.prefix(24)).trimmingCharacters(in: .whitespacesAndNewlines)
     let status = "LOCAL PREVIEW" + (draft.emoji.isEmpty ? "" : " · " + String(draft.emoji.prefix(8)))
-    return StudioProfileAppearance(name: name, status: status, collectibleNames: draft.gifts.prefix(50).map { String($0.title.prefix(64)) }, colors: studioColors(draft))
+    return StudioProfileAppearance(
+        name: name,
+        status: status,
+        username: username,
+        phone: phone,
+        photoData: draft.photoData,
+        collectibleNames: draft.gifts.prefix(50).map { String($0.title.prefix(64)) },
+        colors: studioColors(draft))
 }
 
 // The encoded artwork contains only public display attributes, never complete gift records.
@@ -106,6 +122,7 @@ private struct StudioView: View {
     @State private var confirmReset = false
     @State private var giftName = ""
     @State private var giftArtwork = "🎁"
+    @State private var pickerItem: PhotosPickerItem?
 
     init(accountKey: String, onChange: @escaping () -> Void) {
         let store = StudioStore(accountKey: accountKey)
@@ -139,11 +156,42 @@ private struct StudioView: View {
         Form {
             Section {
                 Toggle("Customize my profile", isOn: Binding(get: { draft.showOnProfile != false }, set: { enabled in var value = draft; value.showOnProfile = enabled; commit(value) }))
-                Text("Changes save automatically on this device. Reopen My Profile to refresh Gifts. Collectible previews are not owned or tradable.").font(.footnote).foregroundColor(.secondary)
+                Text("Changes save automatically on this device. Reopen My Profile to refresh Gifts. Collectible previews are not owned or tradable. This is a local view only — nobody else sees it.").font(.footnote).foregroundColor(.secondary)
             }
             Section("Appearance") {
-                TextField("Display alias (optional)", text: field(\.name))
+                TextField("Display name", text: field(\.name))
+                TextField("@username", text: field(\.username))
+                TextField("Phone (display only)", text: field(\.phone))
                 TextField("Status emoji (optional)", text: field(\.emoji))
+                if let photoData = draft.photoData, let image = UIImage(data: photoData) {
+                    HStack {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 56, height: 56)
+                            .clipShape(Circle())
+                        Spacer()
+                        Button("Remove photo", role: .destructive) {
+                            var value = draft
+                            value.photoData = nil
+                            commit(value)
+                        }
+                    }
+                }
+                PhotosPicker(selection: $pickerItem, matching: .images) {
+                    Text(draft.photoData == nil ? "Choose profile photo" : "Change profile photo")
+                }
+                .onChange(of: pickerItem) { item in
+                    guard let item else { return }
+                    Task {
+                        if let data = try? await item.loadTransferable(type: Data.self) {
+                            var value = draft
+                            value.photoData = data
+                            commit(value)
+                        }
+                        pickerItem = nil
+                    }
+                }
                 Picker("Profile colors", selection: field(\.theme)) {
                     ForEach(["Midnight", "Amethyst", "Forest", "Rose"] + (draft.copiedColors == nil ? [] : ["Copied colors"]), id: \.self) { Text($0).tag($0) }
                 }
