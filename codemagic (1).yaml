@@ -1,0 +1,77 @@
+workflows:
+  studiogram-ipa:
+    name: Build StudioGram IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: '27.1'
+      groups:
+        - telegram
+      vars:
+        STUDIOGRAM_SIDELOAD_BUILD: '1'
+        STUDIOGRAM_BUNDLE_ID: org.studiogram.ios
+    scripts:
+      - name: Validate tools and project
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          xcodebuild -version
+          test "$(uname -m)" = arm64
+          test "$(xcodebuild -version | head -n 1)" = 'Xcode 27.1'
+          python3 -m unittest discover -s tests -v
+          if [ -z "${TELEGRAM_API_ID:-}" ] || [ -z "${TELEGRAM_API_HASH:-}" ]; then
+            echo 'Missing Telegram environment variables in the telegram group.'
+            exit 1
+          fi
+          df -h .
+      - name: Fetch pinned Telegram 13.5 source and dependencies
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          git init telegram
+          git -C telegram remote add origin https://github.com/TelegramMessenger/Telegram-iOS.git
+          git -C telegram fetch --depth=1 origin 4334a025cfdfcbf10ed5d98d5f07914797e7c19f
+          git -C telegram checkout --detach FETCH_HEAD
+          git -C telegram submodule sync --recursive
+          git -C telegram submodule update --init --recursive --depth=1 --jobs=6
+          git -C telegram submodule status --recursive > "$CM_BUILD_DIR/submodules.txt"
+          if grep -Eq '^[-+U]' "$CM_BUILD_DIR/submodules.txt"; then
+            echo 'Unresolved dependency checkout'
+            exit 1
+          fi
+      - name: Apply StudioGram overlay and configure build-only signing
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          python3 scripts/apply_overlay.py telegram
+          python3 scripts/configure_build.py telegram "$CM_BUILD_DIR/.ci-studio"
+          git -C telegram diff --check
+      - name: Compile native arm64 IPA
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/telegram"
+          CONFIG="$CM_BUILD_DIR/.ci-studio"
+          python3 build-system/Make/ImportCertificates.py --path "$CONFIG/build-only-signing/certs"
+          python3 -u build-system/Make/Make.py \
+            --bazelUserRoot="$HOME/studiogram-bazel" \
+            build \
+            --configurationPath="$CONFIG/configuration.json" \
+            --codesigningInformationPath="$CONFIG/build-only-signing" \
+            --configuration=release_arm64 \
+            --buildNumber="${PROJECT_BUILD_NUMBER:-1}"
+          test -f bazel-bin/Telegram/Telegram.ipa
+          mkdir -p "$CM_BUILD_DIR/artifacts"
+          cp -L bazel-bin/Telegram/Telegram.ipa "$CM_BUILD_DIR/artifacts/StudioGram.ipa"
+      - name: Validate IPA and generate checksum
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          python3 scripts/verify_ipa.py artifacts/StudioGram.ipa "$STUDIOGRAM_BUNDLE_ID"
+    artifacts:
+      - artifacts/StudioGram.ipa
+      - artifacts/StudioGram.sha256
