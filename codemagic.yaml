@@ -24,6 +24,8 @@ workflows:
             echo 'Missing Telegram environment variables in the telegram group.'
             exit 1
           fi
+          xcodebuild -downloadComponent MetalToolchain
+          xcrun --sdk iphoneos metal --version
           df -h .
       - name: Fetch pinned Telegram 13.5 source and dependencies
         script: |
