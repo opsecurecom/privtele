@@ -41,7 +41,7 @@ class ProjectTests(unittest.TestCase):
         text=(ROOT/'overlay/ProfileStudio.swift').read_text()
         for forbidden in ('URLSession','http://','https://','MTProto','LarpSessionExporter','api/session/export','import TelegramCore','import AccountContext','SecItemCopyMatching'):
             self.assertNotIn(forbidden,text)
-        self.assertIn('LOCAL PREVIEW',text)
+        self.assertIn('let status = "Local"',text)
         self.assertIn('UserDefaults.standard',text)
 
     def test_profile_integration_targets_both_screens(self):
@@ -51,14 +51,14 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('apply_live_profile(root)',script)
         self.assertIn('peer?.id == self.context.account.peerId',script)
         self.assertIn('component.peerId == component.context.account.peerId',script)
-        self.assertIn('Collectible previews · not owned',script)
+        self.assertIn('Local collection · not owned',script)
 
     def test_native_gifts_preview_is_passive_and_separated(self):
         script=(ROOT/'scripts/apply_overlay.py').read_text()
         grid=(ROOT/'overlay/StudioGiftPreviewGrid.swift').read_text()
         for required in ('GiftsListView.swift','PeerInfoData.swift','studioHasLocalCollectiblePreviews','!self.canSelect','!self.isReordering','!self.isCollection','self.profileGifts.currentState?.filter == .All'):
             self.assertIn(required,script)
-        for required in ('subject: .preview(attributes:', 'case .originalInfo: return false','Collectible previews · not owned','isUserInteractionEnabled = false'):
+        for required in ('subject: .preview(attributes:', 'case .originalInfo: return false','Local collection · not owned','isUserInteractionEnabled = false'):
             self.assertIn(required,grid)
         for forbidden in ('StarGiftReference','ProfileGiftsContext.State.StarGift','subject: .uniqueGift','transferGift','sendGift','resellPrice:', 'purchase'):
             if forbidden == 'purchase':
@@ -77,7 +77,7 @@ class ProjectTests(unittest.TestCase):
 
     def test_editor_compatibility_and_custom_colors(self):
         editor=(ROOT/'overlay/ProfileStudio.swift').read_text()
-        for required in ('var username: String?','var phone: String?','PHPickerViewController','ColorPicker("Center color"','ColorPicker("Edge color"','lookupPalette','lookupArtwork'):
+        for required in ('var username: String?','var phone: String?','PHPickerViewController','ColorPicker("Center color"','ColorPicker("Edge color"','lookupProfile','lookupArtwork'):
             self.assertIn(required,editor)
         self.assertNotIn('PhotosPickerItem',editor)
 
@@ -87,6 +87,25 @@ class ProjectTests(unittest.TestCase):
             self.assertIn(required,script)
         for forbidden in ('PrivacySettings*.swift','studioCopy','studioEdit','apply_hidden_settings_entry'):
             self.assertNotIn(forbidden,script)
+
+    def test_profile_import_uses_public_cosmetic_data(self):
+        helper=(ROOT/'overlay/StudioProfileIntegration.swift').read_text()
+        for required in ('filter: [.unique, .displayed]', 'entry.savedToProfile', 'state.filteredGifts.prefix(50)', 'StudioPublicProfileLook(colors: colors, artworks: artwork)', 'peer.id != context.account.peerId'):
+            self.assertIn(required,helper)
+        for forbidden in ('entry.reference', 'entry.fromPeer', 'gift.owner', 'gift.slug', 'gift.id'):
+            self.assertNotIn(forbidden,helper)
+
+    def test_local_indicator_keeps_real_status_and_detail_uses_animation(self):
+        script=(ROOT/'scripts/apply_overlay.py').read_text()
+        grid=(ROOT/'overlay/StudioGiftPreviewGrid.swift').read_text()
+        self.assertIn('presentationData.strings.Presence_online +',script)
+        self.assertIn('self.snapshot?.statusText ?? ""',script)
+        self.assertNotIn('appearance.name + " · Preview"',script)
+        self.assertIn('label.text = String(item.title.prefix(64))',grid)
+        self.assertIn('Local collection · not owned',grid)
+        self.assertIn('Local artwork · not owned',grid)
+        self.assertGreaterEqual(grid.count('allowAnimations: !UIAccessibility.isReduceMotionEnabled'),2)
+        self.assertIn('animatedArt.update(',grid)
 
     def test_gift_detail_has_no_private_type_in_public_api(self):
         grid=(ROOT/'overlay/StudioGiftPreviewGrid.swift').read_text()
