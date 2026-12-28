@@ -28,8 +28,14 @@ private func studioLocalGiftPreviews(_ storedData: Data?) -> [StudioGiftPreview]
     return Array(draft.gifts.prefix(50))
 }
 
+private func studioAppearanceData(accountKey: String) -> Data? {
+    let defaults = UserDefaults.standard
+    return defaults.data(forKey: "studiogram.profile.appearance.v1." + accountKey)
+        ?? defaults.data(forKey: "studiogram.local.preview.v1." + accountKey)
+}
+
 public func studioHasLocalCollectiblePreviews(accountKey: String) -> Bool {
-    return !studioLocalGiftPreviews(UserDefaults.standard.data(forKey: "studiogram.local.preview.v1." + accountKey)).isEmpty
+    return !studioLocalGiftPreviews(studioAppearanceData(accountKey: accountKey)).isEmpty
 }
 
 // Presentation-only detail sheet for a single preview collectible. Nothing here can
@@ -69,7 +75,7 @@ private final class StudioGiftDetailSheet: UIViewController {
         serialLabel.textColor = .secondaryLabel
         serialLabel.textAlignment = .center
         let ownerLabel = UILabel()
-        ownerLabel.text = "Local artwork · not owned"
+        ownerLabel.text = "Artwork reference · not owned"
         ownerLabel.font = .systemFont(ofSize: 13)
         ownerLabel.textColor = .secondaryLabel
         ownerLabel.textAlignment = .center
@@ -155,7 +161,7 @@ public final class StudioGiftPreviewGrid: UIView {
         tap.cancelsTouchesInView = false
         self.addGestureRecognizer(tap)
         self.heading.font = UIFont.systemFont(ofSize: 13.0, weight: .semibold)
-        self.heading.text = "Local collection · not owned"
+        self.heading.text = "Artwork collection · not owned"
         self.heading.isAccessibilityElement = true
         self.addSubview(self.heading)
     }
@@ -165,7 +171,7 @@ public final class StudioGiftPreviewGrid: UIView {
     public func update(context: AccountContext, enabled: Bool, width: CGFloat, sideInset: CGFloat, columns: Int, tileWidth: CGFloat, visibleBounds: CGRect, presentationData: PresentationData, glass: Bool, maxItems: Int = 50) -> CGFloat {
         self.detailContext = context
         self.detailPresentationData = presentationData
-        let storedData = enabled ? UserDefaults.standard.data(forKey: "studiogram.local.preview.v1." + String(context.account.id.int64)) : nil
+        let storedData = enabled ? studioAppearanceData(accountKey: String(context.account.id.int64)) : nil
         if storedData != self.storedData {
             self.storedData = storedData
             let next = Array(studioLocalGiftPreviews(storedData).prefix(max(0, min(50, maxItems))))
@@ -277,7 +283,7 @@ public final class StudioGiftPreviewGrid: UIView {
             if let serial = item.serial, !serial.isEmpty, modelExists {
                 label.text = String(item.title.prefix(64)) + " #" + String(serial.prefix(20))
             }
-            label.accessibilityLabel = item.title + ", local collectible preview, not owned"
+            label.accessibilityLabel = item.title + ", collectible artwork reference, not owned"
             label.frame = CGRect(x: frame.minX, y: tileFrame.maxY, width: frame.width, height: 22)
         }
         for index in Array(self.nativeTiles.keys) where !visible.contains(index) {

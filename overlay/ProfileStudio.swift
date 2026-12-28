@@ -28,10 +28,21 @@ private struct StudioDraft: Codable, Equatable {
 
 private struct StudioStore {
     let key: String
-    init(accountKey: String) { self.key = "studiogram.local.preview.v1." + accountKey }
+    private let legacyKey: String
+    init(accountKey: String) {
+        self.key = "studiogram.profile.appearance.v1." + accountKey
+        self.legacyKey = "studiogram.local.preview.v1." + accountKey
+    }
     func saved() -> StudioDraft? {
-        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(StudioDraft.self, from: data)
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: key) {
+            return try? JSONDecoder().decode(StudioDraft.self, from: data)
+        }
+        guard let data = defaults.data(forKey: legacyKey),
+              let value = try? JSONDecoder().decode(StudioDraft.self, from: data) else { return nil }
+        defaults.set(data, forKey: key)
+        defaults.removeObject(forKey: legacyKey)
+        return value
     }
     func load() -> StudioDraft {
         var draft = saved() ?? StudioDraft()
@@ -39,9 +50,15 @@ private struct StudioStore {
         return draft
     }
     func save(_ value: StudioDraft) {
-        if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: key) }
+        if let data = try? JSONEncoder().encode(value) {
+            UserDefaults.standard.set(data, forKey: key)
+            UserDefaults.standard.removeObject(forKey: legacyKey)
+        }
     }
-    func reset() { UserDefaults.standard.removeObject(forKey: key) }
+    func reset() {
+        UserDefaults.standard.removeObject(forKey: key)
+        UserDefaults.standard.removeObject(forKey: legacyKey)
+    }
 }
 
 public struct StudioProfileAppearance {
@@ -82,7 +99,7 @@ public func studioProfileAppearance(accountKey: String) -> StudioProfileAppearan
     let name = String(rawName.prefix(64)).trimmingCharacters(in: .whitespacesAndNewlines)
     let username = String((draft.username ?? "").prefix(32)).trimmingCharacters(in: .whitespacesAndNewlines)
     let phone = String((draft.phone ?? "").prefix(24)).trimmingCharacters(in: .whitespacesAndNewlines)
-    let status = "Local" + (draft.emoji.isEmpty ? "" : " · " + String(draft.emoji.prefix(8)))
+    let status = "Custom" + (draft.emoji.isEmpty ? "" : " · " + String(draft.emoji.prefix(8)))
     return StudioProfileAppearance(
         name: name,
         status: status,
@@ -164,7 +181,7 @@ private struct StudioView: View {
 
     private var appearanceSection: some View {
         Section("Appearance") {
-            TextField("Display alias (local)", text: field(\.name))
+            TextField("Display alias", text: field(\.name))
             TextField("Status emoji (optional)", text: field(\.emoji))
             if let photoData = draft.photoData, let image = UIImage(data: photoData) {
                 HStack {
@@ -281,7 +298,7 @@ private struct StudioView: View {
         Form {
             Section {
                 Toggle("Customize my profile", isOn: Binding(get: { draft.showOnProfile != false }, set: { enabled in var value = draft; value.showOnProfile = enabled; commit(value) }))
-                Text("Changes save automatically on this device. Reopen My Profile to refresh Gifts. Collectible previews are not owned or tradable. This is a local view only — nobody else sees it.").font(.footnote).foregroundColor(.secondary)
+                Text("Changes save automatically on this device. Reopen My Profile to refresh Gifts. Collectible previews are not owned or tradable. Only you can see these customizations.").font(.footnote).foregroundColor(.secondary)
             }
             appearanceSection
             collectiblesSection
@@ -295,7 +312,7 @@ private struct StudioView: View {
                 if let data { var value = draft; value.photoData = data; commit(value) }
             }
         }
-        .alert("Reset local appearance?", isPresented: $confirmReset) {
+        .alert("Reset custom appearance?", isPresented: $confirmReset) {
             Button("Reset", role: .destructive) {
                 var empty = StudioDraft()
                 empty.showOnProfile = false
