@@ -54,7 +54,7 @@ def apply_live_profile(root):
         if let look = studioProfileAppearance(accountKey: accountKey) {
             if !look.collectibleNames.isEmpty {
                 let names = look.collectibleNames.prefix(3).joined(separator: " · ")
-                items[.studioAppearance]!.append(PeerInfoScreenLabeledValueItem(id: "studioCollection", label: "Local collection · not owned", text: names + (look.collectibleNames.count > 3 ? " …" : "") + " · See Gifts", textBehavior: .multiLine(maxLines: 3, enabledEntities: []), action: nil, requestLayout: interaction.requestLayout))
+                items[.studioAppearance]!.append(PeerInfoScreenLabeledValueItem(id: "studioCollection", label: "Artwork collection · not owned", text: names + (look.collectibleNames.count > 3 ? " …" : "") + " · See Gifts", textBehavior: .multiLine(maxLines: 3, enabledEntities: []), action: nil, requestLayout: interaction.requestLayout))
             }
         }
 
@@ -87,7 +87,7 @@ def apply_live_profile(root):
         return height + 6.0
     }
 
-    override var accessibilityValue: String? { return "Local collectible artwork previews. Not owned. See Gifts for the full preview collection." }
+    override var accessibilityValue: String? { return "Collectible artwork references. Not owned. See Gifts for the full collection." }
 }
 
 /// The club's night as the page's card colours read it:''')
@@ -113,7 +113,7 @@ def apply_live_profile(root):
                             if !appearance.collectibleNames.isEmpty {
                                 self.studioCollectibleRow.context = component.context
                                 self.studioCollectibleRow.presentationData = component.presentationData
-                                studioRows.append(ProfileInfoCardView.Row(id: "studioCollection", label: "", value: NSAttributedString(), accessibilityLabel: "Local collection, not owned", custom: self.studioCollectibleRow))
+                                studioRows.append(ProfileInfoCardView.Row(id: "studioCollection", label: "", value: NSAttributedString(), accessibilityLabel: "Artwork collection, not owned", custom: self.studioCollectibleRow))
                             }
                         }
 
@@ -195,7 +195,7 @@ def apply_appearance_settings_entry(root):
         '            case let .localAppearance(lhsTheme):\n                if case let .localAppearance(rhsTheme) = rhs { return lhsTheme === rhsTheme }\n                return false\n            case let .otherHeader(lhsTheme, lhsText):\n')
     replace(root, relative, '            case let .otherHeader(_, text):\n',
         '''            case .localAppearance:
-                return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: "Local profile appearance", label: "", sectionId: self.section, style: .blocks, action: { arguments.openLocalAppearance() })
+                return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: "Custom profile appearance", label: "", sectionId: self.section, style: .blocks, action: { arguments.openLocalAppearance() })
             case let .otherHeader(_, text):
 ''')
     replace(root, relative, '    entries.append(.showNextMediaOnTapInfo(presentationData.theme, strings.Appearance_ShowNextMediaOnTapInfo))\n',
