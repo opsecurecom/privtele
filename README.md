@@ -5,7 +5,7 @@ Unofficial Telegram client based on the official Telegram-iOS source snapshot `4
 ## What you get
 
 - The original Telegram messaging, authentication, groups and channels code from the pinned upstream repository.
-- Settings → Profile Studio: a separate local profile/collectible design editor, with display name, sample username, sample number, emoji, badges, Premium preview, balances and rating, themes, and sample collectible cards. Save/reset locally per account. None of these displays changes real ownership, sends gifts, edits real account identity, or grants actual Premium.
+- Settings → Profile Studio: a local profile/collectible editor which applies its saved appearance directly to My Profile on this device, with display name, sample username, sample number, emoji, badges, Premium preview, balances and rating, themes, and sample collectible cards. Save/reset locally per account. None of these displays changes real ownership, sends gifts, edits real account identity, or grants actual Premium.
 - A native arm64 iPhoneOS IPA build job, using the official upstream Bazel wrapper. Original application extensions are excluded to reduce signing requirements. A private application-container/keychain fallback is provided when normal app groups are unavailable; the app's original account-lock/keychain protections are retained.
 - No code from the analyzed LarpGram IPA, session exporter/importer, external registry, analytics or additional backend added by our customization. The base client still connects to Telegram and its upstream services; no independent upstream security audit is claimed.
 - A separate name and primary icon. The base client retains upstream internal assets and references.
@@ -59,10 +59,10 @@ The job generates temporary, publicly known upstream self-signed placeholder pro
 ## Scope and known limitations
 
 - Source anchors and local scripts were checked against the exact uploaded official source ZIP, and the placeholder profiles were generated and CMS-verified in a test. IPA validation tests use synthetic fixtures, not a real built app.
-- This project has **not** been compiled using Xcode, run on GitHub Actions, or installed/tested on an iPhone. The first CI run is a real integration test. Do not treat this as guaranteed buildable or independently proven safe.
+- The earlier revision built successfully. This profile integration revision has **not** been compiled using Xcode or installed/tested on an iPhone. Its first CI run is a real integration test. Do not treat this as guaranteed buildable or independently proven safe.
 - The large upstream build may have runner storage, SDK, signing, or dependency issues; an upstream source change will make strict source anchors fail rather than silently patch the wrong code. The pinned checkout is intentional.
 - No optional extensions (notification service/push delivery, widgets, share sheet, watch, broadcast extension) are included. Background delivery and paid Telegram services may be limited by side-loading and Apple's provisioning restrictions. Ordinary messaging is upstream, not independently verified here.
-- The Profile Studio is a distinct, clearly labeled mock-profile design surface. It deliberately does not overwrite your real Telegram account's profile, transaction history, or verified information.
+- The Profile Studio also changes the normal My Profile header and adds labeled sample collectible rows. Copy appearance as preview on another user’s profile imports the visible palette and loaded public collectible names/reference numbers; sample artwork is generic emoji, not the original NFT artwork. It deliberately does not overwrite your real Telegram account's profile, transaction history, or verified information.
 - Keep signing identity, bundle ID and app-group configuration stable across reinstall/update; a different Apple signing identity changes keychain access. Do not migrate real accounts until tested.
 - Review upstream licensing requirements at https://github.com/TelegramMessenger/Telegram-iOS before distributing binaries; preserve its source and license notices and provide corresponding source including this overlay. StudioGram is not affiliated with Telegram, Apple, or Sideloadly.
 
@@ -73,6 +73,7 @@ The job generates temporary, publicly known upstream self-signed placeholder pro
 - `scripts/configure_build.py` — build configuration and temporary non-device signing placeholders
 - `scripts/verify_ipa.py` — validates arm64 device IPA structure and checksum
 - `overlay/ProfileStudio.swift` — editable local-only SwiftUI profile studio
+- `overlay/StudioProfileIntegration.swift` — read-only public palette and collectible reference import
 - `overlay/StudioMark.svg` — original primary icon layer
 - `tests/test_project.py` — local validation tests
 
