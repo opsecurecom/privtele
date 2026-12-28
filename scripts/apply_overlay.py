@@ -41,8 +41,9 @@ def apply_live_profile(root):
     for name in ('regularNavigationContentsAccentColor', 'regularNavigationContentsPrimaryColor', 'regularContentButtonForegroundColor'):
         original = next(line for line in (root / legacy_header).read_text().splitlines() if f'let {name}: UIColor =' in line)
         replace(root, legacy_header, original, original.replace('peer?.effectiveProfileColor != nil ?', '(studioAppearance != nil || peer?.effectiveProfileColor != nil) ?'))
-    replace(root, legacy_header, '            titleStringText = title\n', '            titleStringText = studioAppearance.map { $0.name.isEmpty ? title : $0.name + " · Preview" } ?? title\n')
-    replace(root, legacy_header, '                subtitleStringText = presentationData.strings.Presence_online\n', '                subtitleStringText = studioAppearance?.status ?? presentationData.strings.Presence_online\n')
+    replace(root, legacy_header, '            titleStringText = title\n', '            titleStringText = studioAppearance.map { $0.name.isEmpty ? title : $0.name } ?? title\n')
+    replace(root, legacy_header, '                subtitleStringText = subtitle\n', '                subtitleStringText = subtitle + (studioAppearance.map { " · " + $0.status } ?? "")\n')
+    replace(root, legacy_header, '                subtitleStringText = presentationData.strings.Presence_online\n', '                subtitleStringText = presentationData.strings.Presence_online + (studioAppearance.map { " · " + $0.status } ?? "")\n')
     legacy_rows = peer+'PeerInfoProfileItems.swift'
     replace(root, legacy_rows, 'import Foundation\n', 'import Foundation\nimport SettingsUI\n')
     replace(root, legacy_rows,'    case peerInfo\n    case agentProviders\n','    case studioAppearance\n    case peerInfo\n    case agentProviders\n')
@@ -53,7 +54,7 @@ def apply_live_profile(root):
         if let look = studioProfileAppearance(accountKey: accountKey) {
             if !look.collectibleNames.isEmpty {
                 let names = look.collectibleNames.prefix(3).joined(separator: " · ")
-                items[.studioAppearance]!.append(PeerInfoScreenLabeledValueItem(id: "studioCollection", label: "Collectible previews · not owned", text: names + (look.collectibleNames.count > 3 ? " …" : "") + " · See Gifts", textBehavior: .multiLine(maxLines: 3, enabledEntities: []), action: nil, requestLayout: interaction.requestLayout))
+                items[.studioAppearance]!.append(PeerInfoScreenLabeledValueItem(id: "studioCollection", label: "Local collection · not owned", text: names + (look.collectibleNames.count > 3 ? " …" : "") + " · See Gifts", textBehavior: .multiLine(maxLines: 3, enabledEntities: []), action: nil, requestLayout: interaction.requestLayout))
             }
         }
 
@@ -97,8 +98,8 @@ def apply_live_profile(root):
         '            if self.avatarUpload?.mode == .custom {\n',
         '''            if self.snapshot?.isMyProfile == true, !self.isEditing, component.peerId == component.context.account.peerId, let appearance = studioProfileAppearance(accountKey: String(component.context.account.id.int64)) {
                 let currentTitle = self.snapshot?.title ?? ""
-                self.snapshot?.title = appearance.name.isEmpty ? currentTitle : appearance.name + " · Preview"
-                self.snapshot?.statusText = appearance.status
+                self.snapshot?.title = appearance.name.isEmpty ? currentTitle : appearance.name
+                self.snapshot?.statusText = (self.snapshot?.statusText ?? "") + " · " + appearance.status
                 self.snapshot?.look = .colorful(ProfileBackdropColors(center: ProfileRGB(studioDisplayColor(appearance.colors[0])), edge: ProfileRGB(studioDisplayColor(appearance.colors[1])), text: .white))
             }
             if self.avatarUpload?.mode == .custom {
@@ -112,7 +113,7 @@ def apply_live_profile(root):
                             if !appearance.collectibleNames.isEmpty {
                                 self.studioCollectibleRow.context = component.context
                                 self.studioCollectibleRow.presentationData = component.presentationData
-                                studioRows.append(ProfileInfoCardView.Row(id: "studioCollection", label: "", value: NSAttributedString(), accessibilityLabel: "Collectible previews, not owned", custom: self.studioCollectibleRow))
+                                studioRows.append(ProfileInfoCardView.Row(id: "studioCollection", label: "", value: NSAttributedString(), accessibilityLabel: "Local collection, not owned", custom: self.studioCollectibleRow))
                             }
                         }
 
@@ -209,8 +210,8 @@ def apply_appearance_settings_entry(root):
         Task { @MainActor in
             controller?.present(profileStudioController(accountKey: String(context.account.id.int64), lookupArtwork: { input, completion in
                 studioLookupPublicArtwork(context: context, input: input, completion: completion)
-            }, lookupPalette: { input, completion in
-                studioLookupPublicPalette(context: context, input: input, completion: completion)
+            }, lookupProfile: { input, completion in
+                studioLookupPublicProfile(context: context, input: input, completion: completion)
             }), animated: true)
         }
     }
