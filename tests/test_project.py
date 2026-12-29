@@ -96,7 +96,11 @@ class ProjectTests(unittest.TestCase):
     def test_public_appearance_import_and_shared_projection(self):
         module=load('apply_overlay')
         script=(ROOT/'scripts/apply_overlay.py').read_text()
-        self.assertIn('resolvePeerByName(name: username, referrer: nil)', script)
+        self.assertIn('resolvePeerByName(name: username, referrer: nil, ageLimit: 0)', script)
+        self.assertIn('searchLocalPeers(query: username, scope: .privateChats)', script)
+        self.assertIn('searchRemotePeers(query: username, scope: .privateChats)', script)
+        self.assertIn('first(where: matchesUsername)', script)
+        self.assertIn('$0.flags.contains(.isActive)', script)
         self.assertIn('filter: [.unique, .displayed]', script)
         self.assertIn('state.filteredGifts where entry.savedToProfile', script)
         self.assertIn('guard !self.publicImportPending', script)
