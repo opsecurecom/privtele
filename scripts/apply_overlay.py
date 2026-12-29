@@ -1,237 +1,21 @@
 #!/usr/bin/env python3
-"""Apply auditable custom code to the exact Telegram 13.5 source snapshot."""
-from pathlib import Path
-import argparse, json, shutil, re
+"""Apply clean native Telegram preview changes to the pinned official source.
 
-BASE = Path(__file__).resolve().parents[1]
+The legacy filename is retained solely so the known-good CI workflow stays unchanged.
+No previous UI overlay is copied or used.
+"""
+from pathlib import Path
+import argparse, json, re, sys, subprocess
 
 def replace(root, relative, old, new):
     path = root / relative
-    data = path.read_text(encoding='utf-8')
+    data = path.read_text(encoding="utf-8")
     if data.count(old) != 1:
-        raise RuntimeError(f'{relative}: expected one exact upstream anchor, got {data.count(old)}')
-    path.write_text(data.replace(old, new, 1), encoding='utf-8')
+        raise RuntimeError(f"{relative}: expected one exact upstream anchor, got {data.count(old)}")
+    path.write_text(data.replace(old, new, 1), encoding="utf-8")
 
-def apply_live_profile(root):
-    """Install presentation-only changes on the real legacy and v2 profile pages."""
-    peer = 'submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/'
-    v2 = 'submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/'
-    legacy_header = peer+'PeerInfoHeaderNode.swift'
-    replace(root, legacy_header, 'import Foundation\n', 'import Foundation\nimport SettingsUI\n')
-    replace(root, legacy_header,
-        '        let backgroundCoverSubject: PeerInfoCoverComponent.Subject?\n',
-        '        let studioAppearance = self.isMyProfile && peer?.id == self.context.account.peerId && !state.isEditing ? studioProfileAppearance(accountKey: String(self.context.account.id.int64)) : nil\n        let backgroundCoverSubject: PeerInfoCoverComponent.Subject?\n')
-    replace(root, legacy_header,
-        '        var hasBackground = false\n        if let status = peer?.emojiStatus, case .starGift = status.content {',
-        '''        var hasBackground = false
-        if let appearance = studioAppearance {
-            backgroundCoverSubject = .custom(studioDisplayColor(appearance.colors[0]), studioDisplayColor(appearance.colors[1]), nil, nil)
-            hasBackground = true
-        } else if let status = peer?.emojiStatus, case .starGift = status.content {''')
-    replace(root, legacy_header,
-        '        let regularNavigationContentsSecondaryColor: UIColor\n        if let emojiStatus = peer?.emojiStatus, case let .starGift',
-        '''        let regularNavigationContentsSecondaryColor: UIColor
-        if let appearance = studioAppearance {
-            let mainColor = studioDisplayColor(appearance.colors[0])
-            regularNavigationContentsSecondaryColor = UIColor(white: 1.0, alpha: 0.75)
-            regularContentButtonBackgroundColor = UIColor(white: 1.0, alpha: 0.20).blendOver(background: mainColor)
-            regularHeaderButtonBackgroundColor = UIColor(white: 1.0, alpha: 0.25).blendOver(background: mainColor)
-            hasCoverColor = true
-        } else if let emojiStatus = peer?.emojiStatus, case let .starGift''')
-    for name in ('regularNavigationContentsAccentColor', 'regularNavigationContentsPrimaryColor', 'regularContentButtonForegroundColor'):
-        original = next(line for line in (root / legacy_header).read_text().splitlines() if f'let {name}: UIColor =' in line)
-        replace(root, legacy_header, original, original.replace('peer?.effectiveProfileColor != nil ?', '(studioAppearance != nil || peer?.effectiveProfileColor != nil) ?'))
-    replace(root, legacy_header, '            titleStringText = title\n', '            titleStringText = studioAppearance.map { $0.name.isEmpty ? title : $0.name } ?? title\n')
-    replace(root, legacy_header, '                subtitleStringText = subtitle\n', '                subtitleStringText = subtitle + (studioAppearance.map { " · " + $0.status } ?? "")\n')
-    replace(root, legacy_header, '                subtitleStringText = presentationData.strings.Presence_online\n', '                subtitleStringText = presentationData.strings.Presence_online + (studioAppearance.map { " · " + $0.status } ?? "")\n')
-    legacy_rows = peer+'PeerInfoProfileItems.swift'
-    replace(root, legacy_rows, 'import Foundation\n', 'import Foundation\nimport SettingsUI\n')
-    replace(root, legacy_rows,'    case peerInfo\n    case agentProviders\n','    case studioAppearance\n    case peerInfo\n    case agentProviders\n')
-    replace(root, legacy_rows,
-        '    var result: [(AnyHashable, [PeerInfoScreenItem])] = []\n    for section in InfoSection.allCases {',
-        '''    if isMyProfile, data.peer?.id == context.account.peerId {
-        let accountKey = String(context.account.id.int64)
-        if let look = studioProfileAppearance(accountKey: accountKey) {
-            if !look.collectibleNames.isEmpty {
-                let names = look.collectibleNames.prefix(3).joined(separator: " · ")
-                items[.studioAppearance]!.append(PeerInfoScreenLabeledValueItem(id: "studioCollection", label: "Artwork collection · not owned", text: names + (look.collectibleNames.count > 3 ? " …" : "") + " · See Gifts", textBehavior: .multiLine(maxLines: 3, enabledEntities: []), action: nil, requestLayout: interaction.requestLayout))
-            }
-        }
-
-    }
-    var result: [(AnyHashable, [PeerInfoScreenItem])] = []
-    for section in InfoSection.allCases {''')
-    component = v2+'ProfileScreenComponent.swift'
-    replace(root, component, 'import Foundation\n', 'import Foundation\nimport SettingsUI\nimport PeerInfoVisualMediaPaneNode\n')
-    replace(root, component,
-        "/// The club's night as the page's card colours read it:",
-        '''private final class StudioProfileCollectibleRow: ProfileInfoRowCustomContent {
-    private let grid = StudioGiftPreviewGrid(frame: .zero)
-    var context: AccountContext?
-    var presentationData: PresentationData?
-
-    override init() {
-        super.init()
-        self.view.addSubview(self.grid)
-    }
-
-    override func measure(width: CGFloat, transition: ComponentTransition) -> CGFloat {
-        guard let context = self.context, let presentationData = self.presentationData else { return 0.0 }
-        let side: CGFloat = 16.0
-        let tile = floor((width - side * 2.0 - 20.0) / 3.0)
-        let height = self.grid.update(context: context, enabled: true, width: width,
-            sideInset: side, columns: 3, tileWidth: tile,
-            visibleBounds: CGRect(x: 0.0, y: 0.0, width: width, height: 300.0),
-            presentationData: presentationData, glass: true, maxItems: 3)
-        self.grid.frame = CGRect(x: 0.0, y: 6.0, width: width, height: height)
-        return height + 6.0
-    }
-
-    override var accessibilityValue: String? { return "Collectible artwork references. Not owned. See Gifts for the full collection." }
-}
-
-/// The club's night as the page's card colours read it:''')
-    replace(root, component,
-        '        private var actionRowActions: [String: ProfileAction] = [:]\n',
-        '        private let studioCollectibleRow = StudioProfileCollectibleRow()\n        private var actionRowActions: [String: ProfileAction] = [:]\n')
-    replace(root, component,
-        '            if self.avatarUpload?.mode == .custom {\n',
-        '''            if self.snapshot?.isMyProfile == true, !self.isEditing, component.peerId == component.context.account.peerId, let appearance = studioProfileAppearance(accountKey: String(component.context.account.id.int64)) {
-                let currentTitle = self.snapshot?.title ?? ""
-                self.snapshot?.title = appearance.name.isEmpty ? currentTitle : appearance.name
-                self.snapshot?.statusText = (self.snapshot?.statusText ?? "") + " · " + appearance.status
-                self.snapshot?.look = .colorful(ProfileBackdropColors(center: ProfileRGB(studioDisplayColor(appearance.colors[0])), edge: ProfileRGB(studioDisplayColor(appearance.colors[1])), text: .white))
-            }
-            if self.avatarUpload?.mode == .custom {
-''')
-    replace(root, component,
-        '                // Contents of rows that are gone are dropped.\n',
-        '''                if !self.isEditing && !snapshot.isMediaOnly {
-                    var studioRows: [ProfileInfoCardView.Row] = []
-                    if snapshot.isMyProfile, component.peerId == component.context.account.peerId {
-                        if let appearance = studioProfileAppearance(accountKey: String(component.context.account.id.int64)) {
-                            if !appearance.collectibleNames.isEmpty {
-                                self.studioCollectibleRow.context = component.context
-                                self.studioCollectibleRow.presentationData = component.presentationData
-                                studioRows.append(ProfileInfoCardView.Row(id: "studioCollection", label: "", value: NSAttributedString(), accessibilityLabel: "Artwork collection, not owned", custom: self.studioCollectibleRow))
-                            }
-                        }
-
-                    }
-                    if !studioRows.isEmpty {
-                        stackSections.append(ProfileSectionStackView.Section(id: "studioAppearance", header: nil, rows: studioRows, footer: nil))
-                    }
-                }
-                // Contents of rows that are gone are dropped.
-''')
-
-
-def apply_collectible_previews(root):
-    """Render a separately labeled, passive preview section inside the existing Gifts pane."""
-    base = 'submodules/TelegramUI/Components/PeerInfo/'
-    pane = base+'PeerInfoVisualMediaPaneNode/Sources/'
-    shutil.copyfile(BASE / 'overlay/StudioGiftPreviewGrid.swift', root / pane / 'StudioGiftPreviewGrid.swift')
-    listing = pane+'GiftsListView.swift'
-    replace(root, listing,
-        '    private var starsProducts: [ProfileGiftsContext.State.StarGift]?\n',
-        '    private let studioPreviewGrid = StudioGiftPreviewGrid(frame: .zero)\n    private var starsProducts: [ProfileGiftsContext.State.StarGift]?\n')
-    replace(root, listing,
-        '        let starsOptionSize = CGSize(width: optionWidth, height: defaultOptionWidth)\n',
-        '''        let starsOptionSize = CGSize(width: optionWidth, height: defaultOptionWidth)
-        // The native owned-gift array and reference map are never changed.
-        let previewHeight = self.studioPreviewGrid.update(
-            context: self.context,
-            enabled: self.peerId == self.context.account.peerId && !self.canSelect && !self.isCollection && !self.isReordering && self.profileGifts.currentState?.filter == .All,
-            width: params.size.width,
-            sideInset: itemsSideInset,
-            columns: defaultItemsInRow,
-            tileWidth: defaultOptionWidth,
-            visibleBounds: visibleBounds.offsetBy(dx: 0.0, dy: -topInset),
-            presentationData: params.presentationData,
-            glass: self.tintsColors
-        )
-        if previewHeight > 0.0 {
-            self.studioPreviewGrid.presentDetail = { [weak self] controller in
-                self?.parentController?.present(controller, animated: true)
-            }
-            if self.studioPreviewGrid.superview == nil { self.addSubview(self.studioPreviewGrid) }
-            self.studioPreviewGrid.frame = CGRect(x: 0.0, y: topInset, width: params.size.width, height: previewHeight)
-        } else {
-            self.studioPreviewGrid.removeFromSuperview()
-        }
-        let topInset = topInset + previewHeight
-''')
-    data = base+'PeerInfoData/Sources/PeerInfoData.swift'
-    replace(root, data,
-        '''                    if availablePanes != nil, profileGiftsContext != nil, let cachedData = peerView.cachedData as? CachedUserData {
-                        if let starGiftsCount = cachedData.starGiftsCount, starGiftsCount > 0 {
-                            availablePanes?.insert(.gifts, at: 1)
-                        }
-                    }''',
-        '''                    if availablePanes != nil, profileGiftsContext != nil {
-                        let starGiftsCount = (peerView.cachedData as? CachedUserData)?.starGiftsCount ?? 0
-                        let hasPreviews = peerView.peerId == context.account.peerId && studioHasLocalCollectiblePreviews(accountKey: String(context.account.id.int64))
-                        if starGiftsCount > 0 || hasPreviews {
-                            availablePanes?.insert(.gifts, at: 1)
-                        }
-                    }''')
-
-def apply_appearance_settings_entry(root):
-    """Add an explicitly labeled local customization row to native Appearance settings."""
-    relative = 'submodules/SettingsUI/Sources/Themes/ThemeSettingsController.swift'
-    replace(root, relative, '    let openNameColorSettings: () -> Void\n',
-        '    let openNameColorSettings: () -> Void\n    let openLocalAppearance: () -> Void\n')
-    replace(root, relative, '        openNameColorSettings: @escaping () -> Void,\n',
-        '        openNameColorSettings: @escaping () -> Void,\n        openLocalAppearance: @escaping () -> Void,\n')
-    replace(root, relative, '        self.openNameColorSettings = openNameColorSettings\n',
-        '        self.openNameColorSettings = openNameColorSettings\n        self.openLocalAppearance = openLocalAppearance\n')
-    replace(root, relative, '    case showNextMediaOnTapInfo(PresentationTheme, String)\n',
-        '    case showNextMediaOnTapInfo(PresentationTheme, String)\n    case localAppearance(PresentationTheme)\n')
-    replace(root, relative, 'case .otherHeader, .sendWithCmdEnter, .showNextMediaOnTap, .showNextMediaOnTapInfo:',
-        'case .otherHeader, .sendWithCmdEnter, .showNextMediaOnTap, .showNextMediaOnTapInfo, .localAppearance:')
-    replace(root, relative, '        case .showNextMediaOnTapInfo:\n            return 18\n',
-        '        case .showNextMediaOnTapInfo:\n            return 18\n        case .localAppearance:\n            return 19\n')
-    replace(root, relative, '            case let .otherHeader(lhsTheme, lhsText):\n',
-        '            case let .localAppearance(lhsTheme):\n                if case let .localAppearance(rhsTheme) = rhs { return lhsTheme === rhsTheme }\n                return false\n            case let .otherHeader(lhsTheme, lhsText):\n')
-    replace(root, relative, '            case let .otherHeader(_, text):\n',
-        '''            case .localAppearance:
-                return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: "Custom profile appearance", label: "", sectionId: self.section, style: .blocks, action: { arguments.openLocalAppearance() })
-            case let .otherHeader(_, text):
-''')
-    replace(root, relative, '    entries.append(.showNextMediaOnTapInfo(presentationData.theme, strings.Appearance_ShowNextMediaOnTapInfo))\n',
-        '    entries.append(.showNextMediaOnTapInfo(presentationData.theme, strings.Appearance_ShowNextMediaOnTapInfo))\n    entries.append(.localAppearance(presentationData.theme))\n')
-    replace(root, relative, '    var pushControllerImpl: ((ViewController) -> Void)?\n',
-        '    var pushControllerImpl: ((ViewController) -> Void)?\n    var presentStudioImpl: (() -> Void)?\n')
-    replace(root, relative, '    }, selectAccentColor: { accentColor in\n',
-        '    }, openLocalAppearance: { presentStudioImpl?()\n    }, selectAccentColor: { accentColor in\n')
-    replace(root, relative, '    controller.alwaysSynchronous = true\n',
-        '''    controller.alwaysSynchronous = true
-    presentStudioImpl = { [weak controller] in
-        Task { @MainActor in
-            controller?.present(profileStudioController(accountKey: String(context.account.id.int64), lookupArtwork: { input, completion in
-                studioLookupPublicArtwork(context: context, input: input, completion: completion)
-            }, lookupProfile: { input, completion in
-                studioLookupPublicProfile(context: context, input: input, completion: completion)
-            }), animated: true)
-        }
-    }
-''')
-
-def apply(root):
-    version = json.loads((root / 'versions.json').read_text())
-    if version['app'] != '13.5' or version['xcode'] != '27.1':
-        raise RuntimeError('Unexpected upstream version; review before applying the overlay.')
-    shutil.copyfile(BASE / 'overlay/ProfileStudio.swift', root / 'submodules/SettingsUI/Sources/ProfileStudio.swift')
-    shutil.copyfile(BASE / 'overlay/StudioProfileIntegration.swift', root / 'submodules/SettingsUI/Sources/StudioProfileIntegration.swift')
+def apply_build_compatibility(root):
     replace(root, 'Telegram/BUILD', '    <key>CFBundleDisplayName</key>\n    <string>Telegram</string>\n    <key>CFBundleIdentifier</key>\n    <string>{telegram_bundle_id}</string>', '    <key>CFBundleDisplayName</key>\n    <string>StudioGram</string>\n    <key>CFBundleIdentifier</key>\n    <string>{telegram_bundle_id}</string>')
-    icon = root / 'Telegram/Telegram-iOS/Telegram.icon'
-    shutil.copyfile(BASE / 'overlay/StudioMark.svg', icon / 'Assets/Plane.svg')
-    definition = json.loads((icon / 'icon.json').read_text())
-    for group in definition['groups']:
-        for layer in group['layers']:
-            if layer.get('image-name') == 'Oval.svg':
-                layer['fill-specializations'] = [{'value': {'linear-gradient': ['srgb:0.21,0.12,0.43,1.0','srgb:0.06,0.08,0.19,1.0']}}, {'appearance':'dark','value':{'automatic-gradient':'srgb:0.28,0.18,0.60,1.0'}}]
-    (icon / 'icon.json').write_text(json.dumps(definition, indent=2)+'\n')
     for path in (root/'Telegram/Telegram-iOS').glob('*.lproj/InfoPlist.strings'):
         data = path.read_text(encoding='utf-8')
         updated = re.sub(r'"CFBundleDisplayName"\s*=\s*"[^"]*";', '"CFBundleDisplayName" = "StudioGram";', data)
@@ -243,10 +27,495 @@ def apply(root):
     app = 'submodules/TelegramUI/Sources/AppDelegate.swift'
     replace(root, app, '        try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService), privateAccessGroup: {\n            BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)\n        })\n        let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)', '        let sharedContainer = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)\n        let maybeAppGroupUrl = sharedContainer ?? (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true))\n        try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService, usePrivateStorage: sharedContainer == nil), privateAccessGroup: {\n            BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)\n        })')
     replace(root, 'build-system/Make/Make.py', '        if self.disable_provisioning_profiles:\n            combined_arguments += [\'--//Telegram:disableProvisioningProfiles\']', '        if self.disable_provisioning_profiles:\n            combined_arguments += [\'--//Telegram:disableProvisioningProfiles\']\n        if os.getenv("STUDIOGRAM_SIDELOAD_BUILD") == "1":\n            combined_arguments += ["--//Telegram:disableExtensions"]')
-    apply_live_profile(root)
-    apply_collectible_previews(root)
-    apply_appearance_settings_entry(root)
-    print('StudioGram overlay applied successfully.')
+
+
+APPEARANCE = 'submodules/TelegramUI/Components/Settings/PeerNameColorScreen/'
+USER = APPEARANCE + 'Sources/UserApperanceScreen.swift'
+PROFILE = APPEARANCE + 'Sources/PeerNameColorProfilePreviewItem.swift'
+GIFTS = APPEARANCE + 'Sources/GiftListItemComponent.swift'
+SETTINGS = 'submodules/SettingsUI/Sources/Themes/ThemeSettingsController.swift'
+EMOJI_PICKER = 'submodules/TelegramUI/Components/EmojiStatusSelectionComponent/Sources/EmojiStatusSelectionComponent.swift'
+
+LOCAL_MODEL = '''
+/// A device-local appearance draft. Never pass this state to TelegramEngine,
+/// Postbox account data, a purchase controller, or a peer's real entitlements.
+private struct LocalAppearancePreview: Codable, Equatable {
+    var nameColorPreset: Int32?
+    var nameCollectible: PeerCollectibleColor?
+    var profileColor: Int32?
+    var nameBackground: Int64?
+    var profileBackground: Int64?
+    var status: PeerEmojiStatus?
+    var premium: Bool
+    var simulatedStars: Int64
+    var giftSlugs: [String]
+
+    private static func key(_ context: AccountContext) -> String {
+        return "studiogram.native-preview.v2." + String(context.account.id.int64) + "." + String(context.account.peerId.id._internalGetInt64Value())
+    }
+
+    static func load(_ context: AccountContext) -> LocalAppearancePreview? {
+        guard let data = UserDefaults.standard.data(forKey: key(context)) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }
+
+    func save(_ context: AccountContext) throws {
+        UserDefaults.standard.set(try JSONEncoder().encode(self), forKey: Self.key(context))
+    }
+}
+'''
+
+def apply_native_appearance(root):
+    def edit(old, new):
+        replace(root, USER, old, new)
+
+    edit('import GiftViewScreen\n', 'import GiftViewScreen\nimport ListTextFieldItemComponent\n')
+    replace(root, APPEARANCE + 'BUILD',
+            '        "//submodules/TelegramUI/Components/ListActionItemComponent",\n',
+            '        "//submodules/TelegramUI/Components/ListActionItemComponent",\n        "//submodules/TelegramUI/Components/ListTextFieldItemComponent",\n')
+    edit('final class UserAppearanceScreenComponent: Component {', LOCAL_MODEL + '\nfinal class UserAppearanceScreenComponent: Component {')
+    edit('    let context: AccountContext\n\n    init(\n        context: AccountContext\n    ) {\n        self.context = context\n    }',
+         '''    let context: AccountContext
+    let localPreview: Bool
+
+    init(
+        context: AccountContext,
+        localPreview: Bool = false
+    ) {
+        self.context = context
+        self.localPreview = localPreview
+    }''')
+    edit('        return true\n    }\n    \n    private final class ContentsData',
+         '        return lhs.context === rhs.context && lhs.localPreview == rhs.localPreview\n    }\n    \n    private final class ContentsData')
+    edit('        private var cachedIconFiles: [Int64: TelegramMediaFile] = [:]\n',
+         '''        private var cachedIconFiles: [Int64: TelegramMediaFile] = [:]
+        private var localPreviewLoaded = false
+        private var initialLocalPreview: LocalAppearancePreview?
+        private var previewPremium = false
+        private var previewStarsText = ""
+        private var previewGiftInput = ""
+        private var previewGiftSlugs: [String] = []
+        private var previewGifts: [StarGift.UniqueGift] = []
+        private let localReads = DisposableSet()
+        private let localGiftLookup = MetaDisposable()
+''')
+    edit('            self.contentsDataDisposable?.dispose()\n',
+         '            self.localReads.dispose()\n            self.localGiftLookup.dispose()\n            self.contentsDataDisposable?.dispose()\n')
+    edit('            if !resolvedState.changes.isEmpty {\n                let presentationData',
+         '            if component.localPreview ? self.localDraft(resolvedState) != self.initialLocalPreview : !resolvedState.changes.isEmpty {\n                let presentationData')
+    edit('        private func applySettings() {', '''        private func localDraft(_ resolvedState: ResolvedState) -> LocalAppearancePreview {
+            let preset: Int32?
+            let collectible: PeerCollectibleColor?
+            switch resolvedState.nameColor {
+            case let .preset(color):
+                preset = color.rawValue
+                collectible = nil
+            case let .collectible(color):
+                preset = nil
+                collectible = color
+            }
+            return LocalAppearancePreview(
+                nameColorPreset: preset,
+                nameCollectible: collectible,
+                profileColor: resolvedState.profileColor?.rawValue,
+                nameBackground: resolvedState.replyFileId,
+                profileBackground: resolvedState.backgroundFileId,
+                status: resolvedState.emojiStatus,
+                premium: self.previewPremium,
+                simulatedStars: Int64(self.previewStarsText) ?? 0,
+                giftSlugs: self.previewGiftSlugs
+            )
+        }
+
+        private func loadLocalDraft(context: AccountContext) {
+            guard !self.localPreviewLoaded, self.contentsData?.peer != nil else {
+                return
+            }
+            self.localPreviewLoaded = true
+            if let stored = LocalAppearancePreview.load(context) {
+                if let collectible = stored.nameCollectible {
+                    self.updatedPeerNameColor = .collectible(collectible)
+                } else if let value = stored.nameColorPreset {
+                    self.updatedPeerNameColor = .preset(PeerNameColor(rawValue: value))
+                }
+                self.updatedPeerProfileColor = .some(stored.profileColor.map { PeerNameColor(rawValue: $0) })
+                self.updatedPeerNameEmoji = .some(stored.nameBackground)
+                self.updatedPeerProfileEmoji = .some(stored.profileBackground)
+                self.updatedPeerStatus = .some(stored.status)
+                self.previewPremium = stored.premium
+                self.previewStarsText = String(stored.simulatedStars)
+                self.previewGiftSlugs = stored.giftSlugs
+
+                var ids = [stored.nameBackground, stored.profileBackground, stored.status?.fileId].compactMap { $0 }
+                if let status = stored.status, case let .starGift(_, _, _, _, pattern, _, _, _, _) = status.content {
+                    ids.append(pattern)
+                }
+                if !ids.isEmpty {
+                    self.localReads.add((context.engine.stickers.resolveInlineStickers(fileIds: Array(Set(ids)))
+                    |> deliverOnMainQueue).start(next: { [weak self] files in
+                        guard let self else { return }
+                        self.cachedIconFiles.merge(files, uniquingKeysWith: { _, new in new })
+                        if !self.isUpdating { self.state?.updated() }
+                    }))
+                }
+                for slug in stored.giftSlugs {
+                    self.localReads.add((context.engine.payments.getUniqueStarGift(slug: slug)
+                    |> deliverOnMainQueue).start(next: { [weak self] gift in
+                        guard let self else { return }
+                        self.rememberPreviewGift(gift)
+                    }, error: { _ in }))
+                }
+            }
+            if let resolved = self.resolveState() {
+                self.initialLocalPreview = self.localDraft(resolved)
+            }
+        }
+
+        private func rememberPreviewGift(_ gift: StarGift.UniqueGift) {
+            if !self.previewGifts.contains(where: { $0.id == gift.id }) {
+                self.previewGifts.append(gift)
+            }
+            if !self.previewGiftSlugs.contains(where: { $0.caseInsensitiveCompare(gift.slug) == .orderedSame }) {
+                self.previewGiftSlugs.append(gift.slug)
+            }
+            for attribute in gift.attributes {
+                switch attribute {
+                case let .model(_, file, _, _), let .pattern(_, file, _):
+                    self.cachedIconFiles[file.fileId.id] = file
+                default:
+                    break
+                }
+            }
+            if !self.isUpdating {
+                self.state?.updated(transition: .immediate)
+            }
+        }
+
+        private func localGiftError(_ text: String) {
+            guard let component = self.component, let environment = self.environment else { return }
+            environment.controller()?.present(textAlertController(
+                context: component.context, title: nil, text: text,
+                actions: [TextAlertAction(type: .defaultAction, title: environment.strings.Common_OK, action: {})]
+            ), in: .window(.root))
+        }
+
+        private func importPreviewGift() {
+            guard let component = self.component, component.localPreview else { return }
+            self.endEditing(true)
+            let raw = self.previewGiftInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            let slug = raw.hasPrefix("https://t.me/nft/") ? String(raw.dropFirst("https://t.me/nft/".count)) : raw
+            guard slug.range(of: "^[A-Za-z0-9]+-[0-9]+$", options: .regularExpression) != nil else {
+                self.localGiftError("Enter a Telegram collectible link or its exact slug.")
+                return
+            }
+            self.localGiftLookup.set((component.context.engine.payments.getUniqueStarGift(slug: slug)
+            |> deliverOnMainQueue).start(next: { [weak self] gift in
+                self?.rememberPreviewGift(gift)
+            }, error: { [weak self] _ in
+                self?.localGiftError("Telegram could not load this collectible. Check its link and try again.")
+            }))
+        }
+
+        private func localControls(component: UserAppearanceScreenComponent, environment: EnvironmentType, resolved: ResolvedState) -> [AnyComponentWithIdentity<Empty>] {
+            let theme = environment.theme
+            func title(_ text: String) -> AnyComponent<Empty> {
+                return AnyComponent(MultilineTextComponent(text: .plain(NSAttributedString(string: text, font: Font.regular(17.0), textColor: theme.list.itemPrimaryTextColor))))
+            }
+            return [
+                AnyComponentWithIdentity(id: "localStatus", component: AnyComponent(ListActionItemComponent(
+                    theme: theme, style: .glass, title: title("Emoji status preview"),
+                    icon: ListActionItemComponent.Icon(component: AnyComponentWithIdentity(id: 0, component: AnyComponent(EmojiActionIconComponent(
+                        context: component.context, color: theme.list.itemAccentColor,
+                        fileId: resolved.emojiStatus?.fileId,
+                        file: resolved.emojiStatus.flatMap { self.cachedIconFiles[$0.fileId] }
+                    )))),
+                    action: { [weak self] view in
+                        guard let self, let iconView = (view as? ListActionItemComponent.View)?.iconView else { return }
+                        self.openEmojiSetup(sourceView: iconView, currentFileId: resolved.emojiStatus?.fileId, color: theme.list.itemAccentColor, subject: .status)
+                    }
+                ))),
+                AnyComponentWithIdentity(id: "localPremium", component: AnyComponent(ListActionItemComponent(
+                    theme: theme, style: .glass, title: title("Premium appearance preview"),
+                    accessory: .toggle(ListActionItemComponent.Toggle(style: .regular, isOn: self.previewPremium, action: { [weak self] value in
+                        self?.previewPremium = value
+                        self?.state?.updated(transition: .immediate)
+                    })),
+                    action: nil
+                ))),
+                AnyComponentWithIdentity(id: "localStarsTitle", component: AnyComponent(ListActionItemComponent(
+                    theme: theme, style: .glass, title: title("Simulated Stars balance"),
+                    icon: ListActionItemComponent.Icon(component: AnyComponentWithIdentity(
+                        id: 0, component: AnyComponent(BundleIconComponent(name: "Chat/Message/StarsCount", tintColor: theme.list.itemAccentColor))
+                    )),
+                    accessory: nil, action: nil
+                ))),
+                AnyComponentWithIdentity(id: "localStars", component: AnyComponent(ListTextFieldItemComponent(
+                    style: .glass, theme: theme, initialText: self.previewStarsText,
+                    placeholder: "0", characterLimit: 19, hasClearButton: true,
+                    autocapitalizationType: .none, autocorrectionType: .no, returnKeyType: .done,
+                    updated: { [weak self] text in self?.previewStarsText = text },
+                    shouldUpdateText: { text in
+                        return text.isEmpty || (text.utf8.allSatisfy { $0 >= 48 && $0 <= 57 } && Int64(text) != nil)
+                    },
+                    onReturn: { [weak self] in self?.endEditing(true) }
+                ))),
+                AnyComponentWithIdentity(id: "localCollectible", component: AnyComponent(ListTextFieldItemComponent(
+                    style: .glass, theme: theme, initialText: self.previewGiftInput,
+                    placeholder: "Collectible link or slug", characterLimit: 160,
+                    autocapitalizationType: .none, autocorrectionType: .no, returnKeyType: .go,
+                    updated: { [weak self] text in self?.previewGiftInput = text },
+                    onReturn: { [weak self] in self?.importPreviewGift() }
+                ))),
+                AnyComponentWithIdentity(id: "localLoadGift", component: AnyComponent(ListActionItemComponent(
+                    theme: theme, style: .glass, title: title("Load collectible preview"),
+                    action: { [weak self] _ in self?.importPreviewGift() }
+                )))
+            ]
+        }
+
+        private func applySettings() {''')
+    edit('''            if self.isApplyingSettings {
+                return
+            }
+            if resolvedState.changes.isEmpty {''',
+         '''            if self.isApplyingSettings {
+                return
+            }
+            // This branch ends here, before any real entitlement, purchase, or account update.
+            if component.localPreview {
+                do {
+                    try self.localDraft(resolvedState).save(component.context)
+                    environment.controller()?.dismiss()
+                } catch {
+                    self.localGiftError("Could not save the local preview.")
+                }
+                return
+            }
+            if resolvedState.changes.isEmpty {''')
+    edit('''                    self.contentsData = contentsData
+                    ''',
+         '''                    self.contentsData = contentsData
+                    if component.localPreview {
+                        self.loadLocalDraft(context: component.context)
+                    }
+                    ''')
+    edit('''            self.emojiStatusSelectionController = controller
+            environment.controller()?.present(controller, in: .window(.root))''',
+         '''            controller.localAppearancePreview = component.localPreview
+            self.emojiStatusSelectionController = controller
+            environment.controller()?.present(controller, in: .window(.root))''')
+    edit('''                            showBackground: true
+                        ),''',
+         '''                            showBackground: true,
+                            simulatedPremium: component.localPreview && self.previewPremium
+                        ),''')
+    edit('''                let previewFooterRawText = environment.strings.ProfileColorSetup_ProfileColorPreviewInfo.replacingOccurrences''',
+         '''                let previewFooterRawText = (component.localPreview ? "Appearance preview only. Subscription, ownership and balances are unchanged." : environment.strings.ProfileColorSetup_ProfileColorPreviewInfo).replacingOccurrences''')
+    # The source has a matching name-color section as well. Limit this change to
+    # the native profile section, leaving the name section unchanged.
+    path = root / USER
+    data = path.read_text()
+    old = """                                tag: addIconsTag
+                            )))
+                        ],
+                        displaySeparators: true,
+                        extendsItemHighlightToSection: false"""
+    new = """                                tag: addIconsTag
+                            )))
+                        ] + (component.localPreview ? self.localControls(component: component, environment: environment, resolved: resolvedState) : []),
+                        displaySeparators: true,
+                        extendsItemHighlightToSection: false"""
+    assert data.count(old) == 2, 'upstream color sections changed'
+    path.write_text(data.replace(old, new, 1))
+    edit('''                                    gifts: contentsData.gifts,
+                                    starGifts: contentsData.starGifts,''',
+         '''                                    gifts: component.localPreview ? contentsData.gifts + self.previewGifts.filter { gift in !contentsData.gifts.contains(where: { $0.id == gift.id }) } : contentsData.gifts,
+                                    starGifts: contentsData.starGifts,
+                                    localPreview: component.localPreview,''')
+    edit('''                                    gifts: self.starGifts,
+                                    starGifts: peerColorStarGifts,''',
+         '''                                    gifts: component.localPreview ? self.starGifts + self.previewGifts.filter { gift in gift.peerColor != nil && !self.starGifts.contains(where: { $0.id == gift.id }) } : self.starGifts,
+                                    starGifts: peerColorStarGifts,
+                                    localPreview: component.localPreview,''')
+    # Both original sections use the same heading; replace each exact occurrence.
+    path = root / USER
+    data = path.read_text()
+    old = 'string: environment.strings.NameColor_GiftTitle.uppercased(),'
+    assert data.count(old) == 2, 'upstream gift headers changed'
+    path.write_text(data.replace(old, 'string: component.localPreview ? "Collectible previews" : environment.strings.NameColor_GiftTitle.uppercased(),'))
+    edit('''            var buttonTitle = environment.strings.ProfileColorSetup_ApplyStyle''',
+         '''            var buttonTitle = component.localPreview ? "Save preview" : environment.strings.ProfileColorSetup_ApplyStyle''')
+    edit('''            if let gift = selectedGift, let resellAmounts = gift.resellAmounts, let starsAmount = resellAmounts.first(where: { $0.currency == .stars }) {''',
+         '''            if !component.localPreview, let gift = selectedGift, let resellAmounts = gift.resellAmounts, let starsAmount = resellAmounts.first(where: { $0.currency == .stars }) {''')
+    edit('''                self.commitBuy()
+                return
+            }
+            \n            self.isApplyingSettings = true''',
+         '''                self.commitBuy()
+                return
+            }
+            \n            self.isApplyingSettings = true''') # assert original branch remains
+    # Guard the purchase entry as defense in depth, including indirect callbacks.
+    edit('''        private func commitBuy(acceptedPrice: CurrencyAmount? = nil, skipConfirmation: Bool = false) {''',
+         '''        private func commitBuy(acceptedPrice: CurrencyAmount? = nil, skipConfirmation: Bool = false) {
+            guard self.component?.localPreview != true else { return }''')
+    edit('''    private let context: AccountContext
+    fileprivate let focusOnItemTag''',
+         '''    private let context: AccountContext
+    private let localPreview: Bool
+    fileprivate let focusOnItemTag''')
+    edit('''        focusOnItemTag: UserAppearanceEntryTag? = nil
+    ) {
+        self.context = context''',
+         '''        focusOnItemTag: UserAppearanceEntryTag? = nil,
+        localPreview: Bool = false
+    ) {
+        self.context = context
+        self.localPreview = localPreview''')
+    edit('''                presentationData.strings.ProfileColorSetup_TitleProfile,
+                presentationData.strings.ProfileColorSetup_TitleName''',
+         '''                localPreview ? "Profile preview" : presentationData.strings.ProfileColorSetup_TitleProfile,
+                localPreview ? "Name preview" : presentationData.strings.ProfileColorSetup_TitleName''')
+    edit('''        super.init(context: context, component: UserAppearanceScreenComponent(
+            context: context
+        )''',
+         '''        super.init(context: context, component: UserAppearanceScreenComponent(
+            context: context, localPreview: localPreview
+        )''')
+    edit('''            strings.ProfileColorSetup_TitleProfile,
+            strings.ProfileColorSetup_TitleName''',
+         '''            self.localPreview ? "Profile preview" : strings.ProfileColorSetup_TitleProfile,
+            self.localPreview ? "Name preview" : strings.ProfileColorSetup_TitleName''')
+
+    replace(root, PROFILE, '    let showBackground: Bool\n', '    let showBackground: Bool\n    let simulatedPremium: Bool\n')
+    replace(root, PROFILE, 'nameDisplayOrder: PresentationPersonNameOrder, showBackground: Bool) {',
+            'nameDisplayOrder: PresentationPersonNameOrder, showBackground: Bool, simulatedPremium: Bool = false) {')
+    replace(root, PROFILE, '        self.showBackground = showBackground\n',
+            '        self.showBackground = showBackground\n        self.simulatedPremium = simulatedPremium\n')
+    replace(root, PROFILE, '        if lhs.showBackground != rhs.showBackground {',
+            '        if lhs.showBackground != rhs.showBackground || lhs.simulatedPremium != rhs.simulatedPremium {')
+    replace(root, PROFILE, 'peer.isPremium && !premiumConfiguration.isPremiumDisabled',
+            '(peer.isPremium || item.simulatedPremium) && !premiumConfiguration.isPremiumDisabled')
+
+    # The name screen's original text describes genuine account appearance.
+    edit('string: environment.strings.NameColor_ChatPreview_Description_Account,',
+         'string: component.localPreview ? "Local name and message appearance preview." : environment.strings.NameColor_ChatPreview_Description_Account,')
+
+    # Preserve all original picker modes; prevent the real status mutation path
+    # from being reachable through a long press inside the local-only picker.
+    replace(root, EMOJI_PICKER, '    public var pushController: ((ViewController) -> Void)?\n',
+            '    public var pushController: ((ViewController) -> Void)?\n    public var localAppearancePreview: Bool = false\n')
+    replace(root, EMOJI_PICKER, '            if isPreview {\n                guard let item = item else {',
+            '            if isPreview && controller.localAppearancePreview {\n                return\n            }\n            if isPreview {\n                guard let item = item else {')
+
+    # Picker search can display publicly available Premium emoji artwork in this
+    # local renderer without changing the actual premium flag or installing packs.
+    replace(root, EMOJI_PICKER,
+            '                    addGroupAction: { groupId, isPremiumLocked, _ in\n',
+            '                    addGroupAction: { groupId, isPremiumLocked, _ in\n                        guard self?.controller?.localAppearancePreview != true else { return }\n')
+    replace(root, EMOJI_PICKER,
+            '                                let hasPremium = context.engine.data.subscribe(',
+            '                                let localAppearancePreview = self.controller?.localAppearancePreview == true\n                                let hasPremium = context.engine.data.subscribe(')
+    replace(root, EMOJI_PICKER,
+            '                                            if itemFile.isPremiumEmoji && !hasPremium {',
+            '                                            if itemFile.isPremiumEmoji && !hasPremium && !localAppearancePreview {')
+
+def apply_native_gift_picker(root):
+    def edit(old, new):
+        replace(root, GIFTS, old, new)
+
+    edit('    let selectedId: Int64?\n', '    let selectedId: Int64?\n    let localPreview: Bool\n')
+    edit('        starGifts: [StarGift],\n        selectedId:', '        starGifts: [StarGift],\n        localPreview: Bool = false,\n        selectedId:')
+    edit('        self.starGifts = starGifts\n', '        self.starGifts = starGifts\n        self.localPreview = localPreview\n')
+    edit('        if lhs.selectedId != rhs.selectedId {', '        if lhs.selectedId != rhs.selectedId || lhs.localPreview != rhs.localPreview {')
+    edit('title: component.strings.ProfileColorSetup_MyGifts', 'title: component.localPreview ? "Preview gifts" : component.strings.ProfileColorSetup_MyGifts')
+    edit('''                switch component.subject {
+                case .profile:
+                    emptyText = component.strings.ProfileColorSetup_NoProfileGiftsPlaceholder
+                case .name:
+                    emptyText = component.strings.ProfileColorSetup_NoNameGiftsPlaceholder
+                }''',
+         '''                if component.localPreview {
+                    emptyText = "Choose a collectible to preview."
+                } else {
+                    switch component.subject {
+                    case .profile:
+                        emptyText = component.strings.ProfileColorSetup_NoProfileGiftsPlaceholder
+                    case .name:
+                        emptyText = component.strings.ProfileColorSetup_NoNameGiftsPlaceholder
+                    }
+                }''')
+    edit('string: component.strings.ProfileColorSetup_BrowseGiftsForPurchase,',
+         'string: component.localPreview ? "Browse collectibles" : component.strings.ProfileColorSetup_BrowseGiftsForPurchase,')
+    edit('''price: self.selectedGiftId != 0 ?''', '''price: self.selectedGiftId != 0 && !component.localPreview ?''')
+
+def apply_settings_entry(root):
+    def edit(old, new):
+        replace(root, SETTINGS, old, new)
+
+    # Keep Telegram's genuine Your Color entry and all genuine account editing.
+    # This is the sole additional customization entry, under Settings > Appearance.
+    edit('    case nameColor(PresentationTheme, String, String, PeerNameColors.Colors?, PeerNameColors.Colors?)\n',
+         '    case nameColor(PresentationTheme, String, String, PeerNameColors.Colors?, PeerNameColors.Colors?)\n    case localProfilePreview(PresentationTheme)\n')
+    edit('case .themeListHeader, .chatPreview, .themes, .chatTheme, .wallpaper, .nameColor:',
+         'case .themeListHeader, .chatPreview, .themes, .chatTheme, .wallpaper, .nameColor, .localProfilePreview:')
+    edit('''        case .nameColor:
+            return 5
+        case .bubbleMode:''',
+         '''        case .nameColor:
+            return 5
+        case .localProfilePreview:
+            return 6
+        case .bubbleMode:''')
+    # Move the subsequent stable IDs by one (no duplicate IDs).
+    path = root / SETTINGS
+    data = path.read_text()
+    start = data.index('        case .bubbleMode:\n            return 6')
+    end = data.index('    static func ==(lhs: ThemeSettingsControllerEntry', start)
+    data = data[:start] + re.sub(r'return (\d+)', lambda match: 'return ' + str(int(match.group(1)) + 1), data[start:end]) + data[end:]
+    path.write_text(data)
+    edit('''            case let .bubbleMode(lhsTheme, lhsText, lhsValue):''',
+         '''            case let .localProfilePreview(lhsTheme):
+                if case let .localProfilePreview(rhsTheme) = rhs {
+                    return lhsTheme === rhsTheme
+                }
+                return false
+            case let .bubbleMode(lhsTheme, lhsText, lhsValue):''')
+    edit('''            case let .bubbleMode(_, title, value):''',
+         '''            case .localProfilePreview:
+                return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: "Profile customization preview", label: "", sectionId: self.section, style: .blocks, action: {
+                    arguments.openLocalProfilePreview()
+                })
+            case let .bubbleMode(_, title, value):''')
+    edit('    let openNameColorSettings: () -> Void\n',
+         '    let openNameColorSettings: () -> Void\n    let openLocalProfilePreview: () -> Void\n')
+    edit('        openNameColorSettings: @escaping () -> Void,\n',
+         '        openNameColorSettings: @escaping () -> Void,\n        openLocalProfilePreview: @escaping () -> Void,\n')
+    edit('        self.openNameColorSettings = openNameColorSettings\n',
+         '        self.openNameColorSettings = openNameColorSettings\n        self.openLocalProfilePreview = openLocalProfilePreview\n')
+    edit('''        pushControllerImpl?(UserAppearanceScreen(context: context))
+    },''',
+         '''        pushControllerImpl?(UserAppearanceScreen(context: context))
+    }, openLocalProfilePreview: {
+        pushControllerImpl?(UserAppearanceScreen(context: context, localPreview: true))
+    },''')
+    edit('''    entries.append(.nameColor(presentationData.theme, presentationData.strings.Settings_YourColor, accountPeer?.compactDisplayTitle ?? "", colors, profileColors))''',
+         '''    entries.append(.nameColor(presentationData.theme, presentationData.strings.Settings_YourColor, accountPeer?.compactDisplayTitle ?? "", colors, profileColors))
+    entries.append(.localProfilePreview(presentationData.theme))''')
+
+def apply(root):
+    version = json.loads((root / 'versions.json').read_text())
+    if version['app'] != '13.5' or version['xcode'] != '27.1':
+        raise RuntimeError('Unexpected upstream version; review before applying the source changes.')
+    apply_build_compatibility(root)
+    apply_native_appearance(root)
+    apply_native_gift_picker(root)
+    apply_settings_entry(root)
+    if sys.platform == 'darwin':
+        subprocess.run(['xcrun', 'swiftc', '-frontend', '-parse', *[str(root / name) for name in (USER, PROFILE, GIFTS, SETTINGS, EMOJI_PICKER)]], check=True)
+    print('Applied native local appearance changes to the clean Telegram sources.')
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
