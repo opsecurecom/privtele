@@ -1,0 +1,104 @@
+version: 2.1
+# Explicit opt-in prevents routine pushes from consuming free macOS credits.
+parameters:
+  build_ipa:
+    type: boolean
+    default: false
+jobs:
+  build-ipa:
+    macos:
+      xcode: '27.1'
+    resource_class: m4pro.medium
+    environment:
+      STUDIOGRAM_SIDELOAD_BUILD: '1'
+      STUDIOGRAM_BUNDLE_ID: org.studiogram.ios
+    working_directory: ~/studiogram
+    steps:
+      - checkout
+      - run:
+          name: Validate tools and project
+          command: |
+            set -euo pipefail
+            xcodebuild -version
+            test "$(uname -m)" = arm64
+            test "$(xcodebuild -version | head -n 1)" = 'Xcode 27.1'
+            python3 -m unittest discover -s tests -v
+            if [ -z "${TELEGRAM_API_ID:-}" ] || [ -z "${TELEGRAM_API_HASH:-}" ]; then
+              echo 'Missing Telegram API variables in CircleCI project settings.'
+              exit 1
+            fi
+            if ! xcrun --sdk iphoneos metal --version; then
+              xcodebuild -downloadComponent MetalToolchain
+            fi
+            xcrun --sdk iphoneos metal --version
+            df -h .
+      - run:
+          name: Checkout pinned Telegram 13.5 source and dependencies
+          no_output_timeout: 20m
+          command: |
+            set -euo pipefail
+            git init telegram
+            git -C telegram remote add origin https://github.com/TelegramMessenger/Telegram-iOS.git
+            git -C telegram fetch --depth=1 origin 4334a025cfdfcbf10ed5d98d5f07914797e7c19f
+            git -C telegram checkout --detach FETCH_HEAD
+            git -C telegram submodule sync --recursive
+            git -C telegram submodule update --init --recursive --depth=1 --jobs=6
+            git -C telegram submodule status --recursive > submodules.txt
+            if grep -Eq '^[-+U]' submodules.txt; then
+              echo 'Unresolved dependency checkout'
+              exit 1
+            fi
+      - run:
+          name: Apply StudioGram overlay and configure build-only signing
+          command: |
+            set -euo pipefail
+            python3 scripts/apply_overlay.py telegram
+            python3 scripts/configure_build.py telegram "$PWD/.ci-studio"
+            git -C telegram diff --check
+      - run:
+          name: Compile native arm64 IPA
+          no_output_timeout: 30m
+          command: |
+            set -euo pipefail
+            ROOT="$PWD"
+            cd telegram
+            CONFIG="$ROOT/.ci-studio"
+            BREW_PREFIX="$(brew --prefix)"
+            TOOLS_PATH="/bin:/usr/bin:/usr/sbin:/sbin:$BREW_PREFIX/bin:$BREW_PREFIX/sbin:/usr/local/bin"
+            if ! env PATH="$TOOLS_PATH" /bin/sh -c 'command -v ccache'; then
+              brew install ccache
+            fi
+            env -i PATH="$TOOLS_PATH" /bin/sh -ec 'sysctl -n hw.ncpu; ccache --version'
+            printf '\nbuild --action_env=PATH=%s\nbuild --host_action_env=PATH=%s\n' "$TOOLS_PATH" "$TOOLS_PATH" >> .bazelrc
+            python3 build-system/Make/ImportCertificates.py --path "$CONFIG/build-only-signing/certs"
+            build_studio() {
+              python3 -u build-system/Make/Make.py \
+                --bazelUserRoot="$HOME/studiogram-bazel" \
+                build \
+                --configurationPath="$CONFIG/configuration.json" \
+                --codesigningInformationPath="$CONFIG/build-only-signing" \
+                --configuration=release_arm64 \
+                --buildNumber="$CIRCLE_BUILD_NUM" \
+                "$@"
+            }
+            build_studio --target=//third-party/td:td_build
+            build_studio
+            test -f bazel-bin/Telegram/Telegram.ipa
+            mkdir -p "$ROOT/artifacts"
+            cp -L bazel-bin/Telegram/Telegram.ipa "$ROOT/artifacts/StudioGram.ipa"
+      - run:
+          name: Verify IPA and generate checksum
+          command: |
+            set -euo pipefail
+            python3 scripts/verify_ipa.py artifacts/StudioGram.ipa "$STUDIOGRAM_BUNDLE_ID"
+      - store_artifacts:
+          path: artifacts/StudioGram.ipa
+          destination: StudioGram.ipa
+      - store_artifacts:
+          path: artifacts/StudioGram.sha256
+          destination: StudioGram.sha256
+workflows:
+  studiogram-ipa:
+    when: << pipeline.parameters.build_ipa >>
+    jobs:
+      - build-ipa
