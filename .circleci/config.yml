@@ -10,6 +10,12 @@ jobs:
       xcode: '27.1'
     resource_class: m4pro.medium
     environment:
+      # CI must never open an interactive pager or wait for keyboard input.
+      GIT_PAGER: cat
+      PAGER: cat
+      GIT_TERMINAL_PROMPT: '0'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
       STUDIOGRAM_SIDELOAD_BUILD: '1'
       STUDIOGRAM_BUNDLE_ID: org.studiogram.ios
     working_directory: ~/studiogram
@@ -71,7 +77,7 @@ jobs:
             set -euo pipefail
             python3 scripts/apply_overlay.py telegram
             python3 scripts/configure_build.py telegram "$PWD/.ci-studio"
-            git -C telegram diff --check
+            git --no-pager -C telegram diff --check </dev/null
       - run:
           name: Compile native arm64 IPA
           no_output_timeout: 30m
