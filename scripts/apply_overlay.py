@@ -93,7 +93,6 @@ def apply_native_appearance(root):
          '''        private var cachedIconFiles: [Int64: TelegramMediaFile] = [:]
         private var localPreviewLoaded = false
         private var initialLocalPreview: LocalAppearancePreview?
-        private var previewPremium = false
         private var previewStarsText = ""
         private var previewGiftInput = ""
         private var previewGiftSlugs: [String] = []
@@ -123,7 +122,7 @@ def apply_native_appearance(root):
                 nameBackground: resolvedState.replyFileId,
                 profileBackground: resolvedState.backgroundFileId,
                 status: resolvedState.emojiStatus,
-                premium: self.previewPremium,
+                premium: false,
                 simulatedStars: Int64(self.previewStarsText) ?? 0,
                 giftSlugs: self.previewGiftSlugs
             )
@@ -144,7 +143,6 @@ def apply_native_appearance(root):
                 self.updatedPeerNameEmoji = .some(stored.nameBackground)
                 self.updatedPeerProfileEmoji = .some(stored.profileBackground)
                 self.updatedPeerStatus = .some(stored.status)
-                self.previewPremium = stored.premium
                 self.previewStarsText = String(stored.simulatedStars)
                 self.previewGiftSlugs = stored.giftSlugs
 
@@ -236,14 +234,6 @@ def apply_native_appearance(root):
                         self.openEmojiSetup(sourceView: iconView, currentFileId: resolved.emojiStatus?.fileId, color: theme.list.itemAccentColor, subject: .status)
                     }
                 ))),
-                AnyComponentWithIdentity(id: "localPremium", component: AnyComponent(ListActionItemComponent(
-                    theme: theme, style: .glass, title: title("Premium appearance preview"),
-                    accessory: .toggle(ListActionItemComponent.Toggle(style: .regular, isOn: self.previewPremium, action: { [weak self] value in
-                        self?.previewPremium = value
-                        self?.state?.updated(transition: .immediate)
-                    })),
-                    action: nil
-                ))),
                 AnyComponentWithIdentity(id: "localStarsTitle", component: AnyComponent(ListActionItemComponent(
                     theme: theme, style: .glass, title: title("Simulated Stars balance"),
                     icon: ListActionItemComponent.Icon(component: AnyComponentWithIdentity(
@@ -306,11 +296,6 @@ def apply_native_appearance(root):
          '''            controller.localAppearancePreview = component.localPreview
             self.emojiStatusSelectionController = controller
             environment.controller()?.present(controller, in: .window(.root))''')
-    edit('''                            showBackground: true
-                        ),''',
-         '''                            showBackground: true,
-                            simulatedPremium: component.localPreview && self.previewPremium
-                        ),''')
     edit('''                let previewFooterRawText = environment.strings.ProfileColorSetup_ProfileColorPreviewInfo.replacingOccurrences''',
          '''                let previewFooterRawText = environment.strings.ProfileColorSetup_ProfileColorPreviewInfo.replacingOccurrences''')
     # The source has a matching name-color section as well. Limit this change to
@@ -388,16 +373,6 @@ def apply_native_appearance(root):
             strings.ProfileColorSetup_TitleName''',
          '''            self.localPreview ? "Profile preview" : strings.ProfileColorSetup_TitleProfile,
             self.localPreview ? "Name preview" : strings.ProfileColorSetup_TitleName''')
-
-    replace(root, PROFILE, '    let showBackground: Bool\n', '    let showBackground: Bool\n    let simulatedPremium: Bool\n')
-    replace(root, PROFILE, 'nameDisplayOrder: PresentationPersonNameOrder, showBackground: Bool) {',
-            'nameDisplayOrder: PresentationPersonNameOrder, showBackground: Bool, simulatedPremium: Bool = false) {')
-    replace(root, PROFILE, '        self.showBackground = showBackground\n',
-            '        self.showBackground = showBackground\n        self.simulatedPremium = simulatedPremium\n')
-    replace(root, PROFILE, '        if lhs.showBackground != rhs.showBackground {',
-            '        if lhs.showBackground != rhs.showBackground || lhs.simulatedPremium != rhs.simulatedPremium {')
-    replace(root, PROFILE, 'peer.isPremium && !premiumConfiguration.isPremiumDisabled',
-            '(peer.isPremium || item.simulatedPremium) && !premiumConfiguration.isPremiumDisabled')
 
     # The name screen's original text describes genuine account appearance.
     edit('string: environment.strings.NameColor_ChatPreview_Description_Account,',
@@ -551,7 +526,7 @@ def apply_live_profile(root):
     }
 
     private static func key''')
-    (root / ACCOUNT_LOCAL).write_text('import Foundation\nimport Postbox\nimport TelegramCore\n\n' + model)
+    (root / ACCOUNT_LOCAL).write_text('import Foundation\nimport UIKit\nimport Postbox\nimport TelegramCore\n\n' + model)
 
     # Replace the editor's example/mock headers with the original controls.
     # This preserves the stock appearance screen in genuine account-edit mode.
@@ -574,7 +549,6 @@ def apply_live_profile(root):
         ('footer: AnyComponent(MultilineTextComponent(\n                            text: .plain(previewFooterText),', 'footer: component.localPreview ? nil : AnyComponent(MultilineTextComponent(\n                            text: .plain(previewFooterText),'),
         ('footer: AnyComponent(MultilineTextComponent(\n                            text: .plain(NSAttributedString(\n                                string: component.localPreview ? "Local name and message appearance preview." : environment.strings.NameColor_ChatPreview_Description_Account,', 'footer: component.localPreview ? nil : AnyComponent(MultilineTextComponent(\n                            text: .plain(NSAttributedString(\n                                string: environment.strings.NameColor_ChatPreview_Description_Account,'),
         ('"Emoji status preview"', '"Emoji status"'),
-        ('"Premium appearance preview"', '"Premium appearance"'),
         ('"Load collectible preview"', '"Load collectible"'),
         ('"Save preview"', '"Apply"'),
         ('"Profile preview"', '"Profile"'),
@@ -621,7 +595,6 @@ def apply_live_profile(root):
         let appearancePeer = peer.map { localAppearance?.displayPeer($0) ?? $0 }
         let appearanceStatus = appearancePeer?.emojiStatus
         let simulatedStatus = localAppearance != nil && appearanceStatus != peer?.emojiStatus
-        let simulatedPremium = localAppearance?.premium == true && peer?.isPremium == false
 
         self.state = state
         self.peer = peer
@@ -632,37 +605,16 @@ def apply_live_profile(root):
         ('if let status = peer?.emojiStatus, case .starGift', 'if let status = appearanceStatus, case .starGift'),
         ('} else if let peer {\n            backgroundCoverSubject = .peer(peer)\n            if peer.effectiveProfileColor != nil {', '} else if let appearancePeer {\n            backgroundCoverSubject = .peer(appearancePeer)\n            if appearancePeer.effectiveProfileColor != nil {'),
         ('} else if let emojiStatus = peer.emojiStatus {\n                statusIcon', '} else if let emojiStatus = appearanceStatus {\n                statusIcon'),
-        ('} else if peer.isPremium && !premiumConfiguration.isPremiumDisabled', '} else if (peer.isPremium || simulatedPremium) && !premiumConfiguration.isPremiumDisabled'),
         ('peer?.effectiveProfileColor', 'appearancePeer?.effectiveProfileColor'),
         ('if let emojiStatus = peer?.emojiStatus, case let .starGift', 'if let emojiStatus = appearanceStatus, case let .starGift'),
         ('if let status = peer?.emojiStatus, case let .starGift', 'if let status = appearanceStatus, case let .starGift'),
     ]:
         assert old in s, old
         s = s.replace(old, new)
-    # Native badge/status content remains animated. Distinguish the simulated
-    # decoration using a visible outline, not invented account/status text.
-    s = s.replace('if case .premium = strongSelf.currentCredibilityIcon {', 'if !simulatedPremium, case .premium = strongSelf.currentCredibilityIcon {')
+    # Keep Telegram's genuine subscription badge. The configured local emoji
+    # decoration uses the native renderer, without a custom marker or outline.
     s = s.replace('if let uniqueGiftSlug, !self.isSettings {', 'if simulatedStatus { return }\n                        if let uniqueGiftSlug, !self.isSettings {')
     assert s.count('if simulatedStatus { return }') == 2
-    anchor = '            self.credibilityIconSize = iconSize\n'
-    assert s.count(anchor) == 1
-    s = s.replace(anchor, '''            let showDecorativeStar = simulatedPremium && credibilityIcon == .premium
-            for view in [self.titleCredibilityIconView, self.titleExpandedCredibilityIconView] {
-                view.layer.borderWidth = showDecorativeStar ? 2.0 : 0.0
-                view.layer.borderColor = UIColor.systemOrange.cgColor
-                view.layer.cornerRadius = 9.0
-                view.accessibilityHint = showDecorativeStar ? "Decorative star, not a subscription" : nil
-            }
-''' + anchor)
-    anchor = '            self.currentStatusIcon = statusIcon\n'
-    assert s.count(anchor) == 1
-    s = s.replace(anchor, anchor + '''            for view in [self.titleStatusIconView, self.titleExpandedStatusIconView] {
-                view.layer.borderWidth = simulatedStatus && appearanceStatus != nil ? 2.0 : 0.0
-                view.layer.borderColor = UIColor.systemOrange.cgColor
-                view.layer.cornerRadius = 9.0
-                view.accessibilityHint = simulatedStatus ? "Decorative emoji, not an account status" : nil
-            }
-''')
     h.write_text(s)
 
     # Show the existing Gifts pane for an otherwise gift-less own profile.
@@ -712,8 +664,8 @@ def apply_live_profile(root):
 ''')
     grid('min(starsProducts.count, defaultItemsInRow)', 'min(tileCount, defaultItemsInRow)')
     grid('        var removeIds: [AnyHashable] = []\n', '''        // Artwork tiles are native, animated collectible components, but opaque
-        // to the inventory/action model. A distinct orange outline differentiates
-        // these decorative items from owned gifts without overlaying any text.
+        // to the inventory/action model. Public details identify the actual
+        // owner; no additional visual decoration or custom marker is drawn.
         for gift in displayArtwork {
             let itemId = AnyHashable("artwork_" + gift.slug)
             if visibleBounds.intersects(itemFrame) {
@@ -734,7 +686,6 @@ def apply_live_profile(root):
                         strings: params.presentationData.strings,
                         subject: .uniqueGift(gift: gift, price: nil),
                         ribbon: GiftItemComponent.Ribbon(text: "#\\(gift.number)", font: .monospaced, color: .blue),
-                        outline: .orange,
                         mode: .profile,
                         tintsColors: self.tintsColors,
                         baseTheme: self.tintsColors ? self.baseTheme?() : nil,
