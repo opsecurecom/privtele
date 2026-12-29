@@ -34,7 +34,7 @@ jobs:
             df -h .
       - run:
           name: Checkout pinned Telegram 13.5 source and dependencies
-          no_output_timeout: 20m
+          no_output_timeout: 40m
           command: |
             set -euo pipefail
             # Use an isolated Git config for public upstream dependencies. CircleCI's
@@ -43,7 +43,11 @@ jobs:
             trap 'rm -f "$GIT_CONFIG_GLOBAL"' EXIT
             export GIT_CONFIG_NOSYSTEM=1
             export GIT_TERMINAL_PROMPT=0
+            export GIT_LFS_FORCE_PROGRESS=1
             git lfs install --skip-repo --force
+            # Fail clearly if an HTTP download stalls for five minutes.
+            git config --global http.lowSpeedLimit 1
+            git config --global http.lowSpeedTime 300
             git config --global --add url.https://github.com/.insteadOf 'git@github.com:'
             git config --global --add url.https://github.com/.insteadOf 'ssh://git@github.com/'
             git config --global --add url.https://github.com/.insteadOf 'ssh://github.com/'
@@ -52,10 +56,10 @@ jobs:
             git config --global lfs.fetchexclude 'examples/swift/WalletEngineAppUITests/Snapshots/**'
             git init telegram
             git -C telegram remote add origin https://github.com/TelegramMessenger/Telegram-iOS.git
-            git -C telegram fetch --depth=1 origin 4334a025cfdfcbf10ed5d98d5f07914797e7c19f
+            git -C telegram fetch --progress --depth=1 origin 4334a025cfdfcbf10ed5d98d5f07914797e7c19f
             git -C telegram checkout --detach FETCH_HEAD
             git -C telegram submodule sync --recursive
-            git -C telegram submodule update --init --recursive --depth=1 --jobs=6
+            git -C telegram submodule update --init --recursive --depth=1 --jobs=4 --progress
             git -C telegram submodule status --recursive > submodules.txt
             if grep -Eq '^[-+U]' submodules.txt; then
               echo 'Unresolved dependency checkout'
