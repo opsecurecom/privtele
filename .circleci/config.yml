@@ -37,6 +37,19 @@ jobs:
           no_output_timeout: 20m
           command: |
             set -euo pipefail
+            # Use an isolated Git config for public upstream dependencies. CircleCI's
+            # checkout credentials/SSH rewrites can break Git LFS authentication.
+            export GIT_CONFIG_GLOBAL="$(mktemp)"
+            trap 'rm -f "$GIT_CONFIG_GLOBAL"' EXIT
+            export GIT_CONFIG_NOSYSTEM=1
+            export GIT_TERMINAL_PROMPT=0
+            git lfs install --skip-repo --force
+            git config --global --add url.https://github.com/.insteadOf 'git@github.com:'
+            git config --global --add url.https://github.com/.insteadOf 'ssh://git@github.com/'
+            git config --global --add url.https://github.com/.insteadOf 'ssh://github.com/'
+            # UI-test screenshots are not needed to compile Telegram or the IPA.
+            # Leave LFS enabled for all other files and build assets.
+            git config --global lfs.fetchexclude 'examples/swift/WalletEngineAppUITests/Snapshots/**'
             git init telegram
             git -C telegram remote add origin https://github.com/TelegramMessenger/Telegram-iOS.git
             git -C telegram fetch --depth=1 origin 4334a025cfdfcbf10ed5d98d5f07914797e7c19f
