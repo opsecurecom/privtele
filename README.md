@@ -7,9 +7,9 @@ This branch is a fresh, **source-level** customization of the official Telegram 
 Open **Settings → Appearance → Profile customization**. Telegram's existing Profile and Name appearance controls are used without sample profile or chat cards in customization mode. Use Apply, then reopen My Profile.
 
 - Select available profile colors, backgrounds and animated emoji statuses. The standard self-profile header consumes the saved appearance when rendering, without altering the real account model.
-- The decorative Premium star uses the native badge renderer with an orange outline; it is not a subscription.
+- Premium-style colors, animated statuses and backgrounds are cosmetic; Telegram's subscription badge continues to reflect the genuine subscription.
 - Simulated Stars is a non-spendable local setting; it does not change the live wallet or purchasing screens.
-- Browse native collectibles or load an exact Telegram collectible URL or slug. The native Gifts tab shows the resolved artwork with its real model, pattern, backdrop and animation. Imported items are outlined in orange and are not included in real ownership counts, collection management or transfer actions. Tapping one opens the public gift details, including the actual owner.
+- Browse native collectibles or load an exact Telegram collectible URL or slug. The native Gifts tab shows the resolved artwork with its real model, pattern, backdrop and animation. Imported items have no custom outlines or palette icons and are not included in real ownership counts, collection management or transfer actions. Tapping one opens the public gift details, including the actual owner.
 
 **Scope:** the default (non-experimental) profile and settings header and the native Gifts pane have rendering integrations. The real username is unchanged. The experimental Profile v2 header, chat list/message name appearance, actual gift counts and Stars wallet are not changed. The single editor remains under Settings → Appearance. Artwork depends on publicly accessible Telegram API results. No special "local" text overlays, custom status text, duplicate artwork sections or fake account balances are rendered.
 
