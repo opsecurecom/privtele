@@ -99,6 +99,7 @@ def apply_native_appearance(root):
         private var previewGifts: [StarGift.UniqueGift] = []
         private let localReads = DisposableSet()
         private let localGiftLookup = MetaDisposable()
+        private var publicImportPending = false
 ''')
     edit('            self.contentsDataDisposable?.dispose()\n',
          '            self.localReads.dispose()\n            self.localGiftLookup.dispose()\n            self.contentsDataDisposable?.dispose()\n')
@@ -162,6 +163,7 @@ def apply_native_appearance(root):
                     self.localReads.add((context.engine.payments.getUniqueStarGift(slug: slug)
                     |> deliverOnMainQueue).start(next: { [weak self] gift in
                         guard let self else { return }
+                        guard self.previewGiftSlugs.contains(where: { $0.caseInsensitiveCompare(slug) == .orderedSame }) else { return }
                         self.rememberPreviewGift(gift)
                     }, error: { _ in }))
                 }
@@ -203,16 +205,102 @@ def apply_native_appearance(root):
             guard let component = self.component, component.localPreview else { return }
             self.endEditing(true)
             let raw = self.previewGiftInput.trimmingCharacters(in: .whitespacesAndNewlines)
-            let slug = raw.hasPrefix("https://t.me/nft/") ? String(raw.dropFirst("https://t.me/nft/".count)) : raw
-            guard slug.range(of: "^[A-Za-z0-9]+-[0-9]+$", options: .regularExpression) != nil else {
-                self.localGiftError("Enter a Telegram collectible link or its exact slug.")
+            // Reuse the existing import field and keyboard Go action.
+            if raw.hasPrefix("@") || (raw.hasPrefix("https://t.me/") && !raw.hasPrefix("https://t.me/nft/")) {
+                self.importPublicAppearance(raw, context: component.context)
                 return
             }
+            let slug = raw.hasPrefix("https://t.me/nft/") ? String(raw.dropFirst("https://t.me/nft/".count)) : raw
+            guard slug.range(of: "^[A-Za-z0-9]+-[0-9]+$", options: .regularExpression) != nil else {
+                self.localGiftError("Enter a collectible link, slug, or @username.")
+                return
+            }
+            self.publicImportPending = false
             self.localGiftLookup.set((component.context.engine.payments.getUniqueStarGift(slug: slug)
             |> deliverOnMainQueue).start(next: { [weak self] gift in
                 self?.rememberPreviewGift(gift)
             }, error: { [weak self] _ in
                 self?.localGiftError("Telegram could not load this collectible. Check its link and try again.")
+            }))
+        }
+
+        private func importPublicAppearance(_ input: String, context: AccountContext) {
+            let username = input.hasPrefix("@") ? String(input.dropFirst()) : String(input.dropFirst("https://t.me/".count))
+            guard username.range(of: "^[A-Za-z0-9_]{3,32}$", options: .regularExpression) != nil else {
+                self.localGiftError("Enter a valid Telegram username.")
+                return
+            }
+            self.publicImportPending = true
+            let reads = DisposableSet()
+            self.localGiftLookup.set(reads)
+            reads.add((context.engine.peers.resolvePeerByName(name: username, referrer: nil)
+            |> deliverOnMainQueue).start(next: { [weak self, weak reads] result in
+                guard let self, let reads else { return }
+                guard case let .result(peer) = result else { return }
+                guard let peer, case .user = peer, peer.id != context.account.peerId else {
+                    self.publicImportPending = false
+                    self.localGiftError("Choose another accessible user profile.")
+                    return
+                }
+                // Copy only public appearance fields. No name, username, phone,
+                // avatar, identity, messages, paid flags or account rights.
+                self.selectedNameGift = nil
+                self.selectedProfileGift = nil
+                self.updatedPeerNameColor = peer.nameColor ?? .preset(.blue)
+                self.updatedPeerProfileColor = .some(peer.profileColor)
+                self.updatedPeerNameEmoji = .some(peer.backgroundEmojiId)
+                self.updatedPeerProfileEmoji = .some(peer.profileBackgroundEmojiId)
+                self.updatedPeerStatus = .some(peer.emojiStatus)
+                var ids = [peer.backgroundEmojiId, peer.profileBackgroundEmojiId, peer.emojiStatus?.fileId].compactMap { $0 }
+                if let status = peer.emojiStatus, case let .starGift(_, _, _, _, pattern, _, _, _, _) = status.content {
+                    ids.append(pattern)
+                }
+                if !ids.isEmpty {
+                    reads.add((context.engine.stickers.resolveInlineStickers(fileIds: Array(Set(ids)))
+                    |> deliverOnMainQueue).start(next: { [weak self] files in
+                        guard let self else { return }
+                        self.cachedIconFiles.merge(files, uniquingKeysWith: { _, new in new })
+                        if !self.isUpdating { self.state?.updated(transition: .immediate) }
+                    }))
+                }
+                // Use Telegram's public gift inventory query in read-only mode.
+                // Only displayed collectibles become artwork; references and
+                // genuine ownership are never imported into the signed-in account.
+                let gifts = ProfileGiftsContext(account: context.account, peerId: peer.id, filter: [.unique, .displayed], limit: 100)
+                var offsets = Set<String>()
+                var importedGifts: [StarGift.UniqueGift] = []
+                var didFinish = false
+                reads.add((gifts.state |> deliverOnMainQueue).start(next: { [weak self, weak reads, gifts] state in
+                    guard let self, reads != nil, !didFinish else { return }
+                    guard case let .ready(canLoadMore, nextOffset) = state.dataState else { return }
+                    for entry in state.filteredGifts where entry.savedToProfile {
+                        if case let .unique(gift) = entry.gift, !importedGifts.contains(where: { $0.id == gift.id }) {
+                            importedGifts.append(gift)
+                        }
+                    }
+                    if canLoadMore, let nextOffset, offsets.insert(nextOffset).inserted {
+                        gifts.loadMore()
+                    } else {
+                        // Replace only the draft collection. Native own gifts
+                        // and the live balance are unaffected.
+                        didFinish = true
+                        self.publicImportPending = false
+                        self.previewGifts = importedGifts
+                        self.previewGiftSlugs = importedGifts.map { $0.slug }
+                        for gift in importedGifts {
+                            for attribute in gift.attributes {
+                                switch attribute {
+                                case let .model(_, file, _, _), let .pattern(_, file, _):
+                                    self.cachedIconFiles[file.fileId.id] = file
+                                default:
+                                    break
+                                }
+                            }
+                        }
+                        if !self.isUpdating { self.state?.updated(transition: .immediate) }
+                    }
+                }))
+                if !self.isUpdating { self.state?.updated(transition: .immediate) }
             }))
         }
 
@@ -253,13 +341,13 @@ def apply_native_appearance(root):
                 ))),
                 AnyComponentWithIdentity(id: "localCollectible", component: AnyComponent(ListTextFieldItemComponent(
                     style: .glass, theme: theme, initialText: self.previewGiftInput,
-                    placeholder: "Collectible link or slug", characterLimit: 160,
+                    placeholder: "Collectible link or @username", characterLimit: 160,
                     autocapitalizationType: .none, autocorrectionType: .no, returnKeyType: .go,
                     updated: { [weak self] text in self?.previewGiftInput = text },
                     onReturn: { [weak self] in self?.importPreviewGift() }
                 ))),
                 AnyComponentWithIdentity(id: "localLoadGift", component: AnyComponent(ListActionItemComponent(
-                    theme: theme, style: .glass, title: title("Load collectible preview"),
+                    theme: theme, style: .glass, title: title("Load collectible or appearance"),
                     action: { [weak self] _ in self?.importPreviewGift() }
                 )))
             ]
@@ -275,6 +363,10 @@ def apply_native_appearance(root):
             }
             // This branch ends here, before any real entitlement, purchase, or account update.
             if component.localPreview {
+                guard !self.publicImportPending else {
+                    self.localGiftError("Wait for the profile appearance to finish loading.")
+                    return
+                }
                 do {
                     try self.localDraft(resolvedState).save(component.context)
                     environment.controller()?.dismiss()
@@ -511,7 +603,7 @@ def apply_live_profile(root):
     }
 
     /// Presentation-only value. Never assign this to an account, peer store, or request.
-    public func displayPeer(_ peer: EnginePeer) -> EnginePeer {
+    private func displayPeer(_ peer: EnginePeer) -> EnginePeer {
         guard case let .user(user) = peer else { return peer }
         var result = user.withUpdatedProfileColor(self.profileColor.map { PeerNameColor(rawValue: $0) })
             .withUpdatedProfileBackgroundEmojiId(self.profileBackground)
@@ -525,8 +617,38 @@ def apply_live_profile(root):
         return .user(result)
     }
 
+    /// Only UI rendering may consume this projection. Account identity, flags,
+    /// messages, verification and transaction models always use the real peer.
+    public static func renderedPeer(_ context: AccountContext, peer: EnginePeer?) -> EnginePeer? {
+        guard let peer, peer.id == context.account.peerId, let draft = load(context) else {
+            return peer
+        }
+        return draft.displayPeer(peer)
+    }
+
+    private static let appearanceDidChange = Notification.Name("StudioGramAppearanceDidChange")
+
+    public static func updates(_ context: AccountContext) -> Signal<Void, NoError> {
+        let accountKey = key(context)
+        return Signal { subscriber in
+            let observer = NotificationCenter.default.addObserver(forName: Self.appearanceDidChange, object: nil, queue: nil) { notification in
+                if notification.object as? String == accountKey {
+                    subscriber.putNext(())
+                }
+            }
+            subscriber.putNext(())
+            return ActionDisposable {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
+    }
+
     private static func key''')
-    (root / ACCOUNT_LOCAL).write_text('import Foundation\nimport UIKit\nimport Postbox\nimport TelegramCore\n\n' + model)
+    # Telegram's build-time PostboxImportCheck rejects new imports. The model
+    # uses only TelegramEngine's publicly exposed wrapper types.
+    model = model.replace('        UserDefaults.standard.set(try JSONEncoder().encode(self), forKey: Self.key(context))', '''        UserDefaults.standard.set(try JSONEncoder().encode(self), forKey: Self.key(context))
+        NotificationCenter.default.post(name: Self.appearanceDidChange, object: Self.key(context))''')
+    (root / ACCOUNT_LOCAL).write_text('import Foundation\nimport TelegramCore\nimport SwiftSignalKit\n\n' + model)
 
     # Replace the editor's example/mock headers with the original controls.
     # This preserves the stock appearance screen in genuine account-edit mode.
@@ -549,7 +671,6 @@ def apply_live_profile(root):
         ('footer: AnyComponent(MultilineTextComponent(\n                            text: .plain(previewFooterText),', 'footer: component.localPreview ? nil : AnyComponent(MultilineTextComponent(\n                            text: .plain(previewFooterText),'),
         ('footer: AnyComponent(MultilineTextComponent(\n                            text: .plain(NSAttributedString(\n                                string: component.localPreview ? "Local name and message appearance preview." : environment.strings.NameColor_ChatPreview_Description_Account,', 'footer: component.localPreview ? nil : AnyComponent(MultilineTextComponent(\n                            text: .plain(NSAttributedString(\n                                string: environment.strings.NameColor_ChatPreview_Description_Account,'),
         ('"Emoji status preview"', '"Emoji status"'),
-        ('"Load collectible preview"', '"Load collectible"'),
         ('"Save preview"', '"Apply"'),
         ('"Profile preview"', '"Profile"'),
         ('"Name preview"', '"Name"'),
@@ -592,7 +713,7 @@ def apply_live_profile(root):
         } else {
             localAppearance = nil
         }
-        let appearancePeer = peer.map { localAppearance?.displayPeer($0) ?? $0 }
+        let appearancePeer = localAppearance == nil ? peer : LocalAppearancePreview.renderedPeer(self.context, peer: peer)
         let appearanceStatus = appearancePeer?.emojiStatus
         let simulatedStatus = localAppearance != nil && appearanceStatus != peer?.emojiStatus
 
@@ -718,6 +839,121 @@ def apply_live_profile(root):
     grid('ceil(CGFloat(starsProducts.count) / CGFloat(defaultItemsInRow))', 'ceil(CGFloat(tileCount) / CGFloat(defaultItemsInRow))')
 
 
+PROFILE_V2 = 'submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/'
+CHAT = 'submodules/TelegramUI/Components/Chat/'
+CHATLIST = 'submodules/ChatListUI/Sources/'
+COMPONENTS = 'submodules/TelegramUI/Components/'
+
+# Every path is native rendering code, never a peer store, request constructor,
+# subscription check, wallet, gift transaction, or account identity editor.
+CROSS_SCREEN_FILES = [
+    PROFILE_V2 + 'ProfileSnapshotAdapter.swift',
+    PROFILE_V2 + 'ProfileScreenComponent.swift',
+    PROFILE_V2 + 'ProfileScreenInitialData.swift',
+    PROFILE_V2 + 'Settings/SettingsScreenComponent.swift',
+    CHATLIST + 'ChatListController.swift',
+    COMPONENTS + 'ChatList/ChatListV2Screen/Sources/ChatListV2HeaderModel.swift',
+    CHATLIST + 'Node/ChatListItem.swift',
+    'submodules/ContactsPeerItem/Sources/ContactsPeerItem.swift',
+    COMPONENTS + 'Stories/PeerListItemComponent/Sources/PeerListItemComponent.swift',
+    COMPONENTS + 'PeerInfo/AccountPeerContextItem/Sources/AccountPeerContextItem.swift',
+    CHAT + 'ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift',
+    CHAT + 'ChatMessageReplyInfoNode/Sources/ChatMessageReplyInfoNode.swift',
+    CHAT + 'ChatMessageAttachedContentNode/Sources/ChatMessageAttachedContentNode.swift',
+    CHAT + 'ChatMessageRichDataBubbleContentNode/Sources/ChatMessageRichDataBubbleContentNode.swift',
+    CHAT + 'ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift',
+    CHAT + 'ChatMessageItemView/Sources/ChatMessageBubblelessHeaderNode.swift',
+    CHAT + 'ChatMessageForwardInfoNode/Sources/ChatMessageForwardInfoNode.swift',
+]
+
+
+def apply_cross_screen_appearance(root):
+    def edit(file, old, new, count=1):
+        path = root / file
+        data = path.read_text()
+        if data.count(old) != count:
+            raise RuntimeError(f'{file}: expected {count} appearance anchors, got {data.count(old)}')
+        path.write_text(data.replace(old, new))
+
+    def projected(context, peer):
+        return f'LocalAppearancePreview.renderedPeer({context}, peer: {peer})'
+
+    # Profile v2: the native snapshot adapter, pattern, and initial emoji
+    # prefetch use the rendering projection. The data model is unchanged.
+    adapter = CROSS_SCREEN_FILES[0]
+    edit(adapter, '        let isSuspiciousPeer = cachedUserData?.isSuspiciousPeer ?? false\n',
+        '        let isSuspiciousPeer = cachedUserData?.isSuspiciousPeer ?? false\n'
+        '        let appearancePeer = LocalAppearancePreview.renderedPeer(context, peer: peer) ?? peer\n')
+    edit(adapter, 'if let emojiStatus = peer.emojiStatus, !isSuspiciousPeer',
+        'if let emojiStatus = appearancePeer.emojiStatus, !isSuspiciousPeer')
+    edit(adapter, 'if case .standard = look, let profileColor = peer.profileColor',
+        'if case .standard = look, let profileColor = appearancePeer.profileColor')
+    edit(CROSS_SCREEN_FILES[1], 'self.core.updateHeaderPattern(peer: component.data?.peer,',
+        f'self.core.updateHeaderPattern(peer: {projected("component.context", "component.data?.peer")},')
+    edit(CROSS_SCREEN_FILES[1], '            var uniqueGiftSlug: String?\n            // The status the header shows:',
+        '''            if let peer = component.data?.peer, peer.id == component.context.account.peerId,
+                LocalAppearancePreview.renderedPeer(component.context, peer: peer)?.emojiStatus != peer.emojiStatus {
+                return
+            }
+            var uniqueGiftSlug: String?
+            // The status the header shows:''')
+    edit(CROSS_SCREEN_FILES[2], 'ProfileScreenInitialData.markFileIds(peer: firstData.peer)',
+        f'ProfileScreenInitialData.markFileIds(peer: {projected("context", "firstData.peer")})')
+    edit(CROSS_SCREEN_FILES[3], 'core.updateHeaderPattern(peer: data.peer,',
+        f'core.updateHeaderPattern(peer: {projected("component.context", "data.peer")},')
+
+    # Both versions of the chat-list navigation title. Combine the genuine
+    # account subscription with the local change signal for immediate updates.
+    for file in CROSS_SCREEN_FILES[4:6]:
+        edit(file,
+            '''peerStatus = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId))
+            |> map { peer -> NetworkStatusTitle.Status? in''',
+            '''peerStatus = combineLatest(
+                context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId)),
+                LocalAppearancePreview.updates(context)
+            )
+            |> map { peer, _ -> NetworkStatusTitle.Status? in''')
+        edit(file, 'if let emojiStatus = user.emojiStatus {',
+            f'if let emojiStatus = {projected("context", "peer")}?.emojiStatus {{')
+
+    edit(CROSS_SCREEN_FILES[6], 'else if let emojiStatus = peer.emojiStatus {',
+        f'else if let emojiStatus = {projected("item.context", "peer")}?.emojiStatus {{', count=2)
+    edit(CROSS_SCREEN_FILES[7], 'else if let emojiStatus = peer.emojiStatus, !item.isAd',
+        f'else if let emojiStatus = {projected("item.context", "peer")}?.emojiStatus, !item.isAd')
+    edit(CROSS_SCREEN_FILES[8], 'else if let emojiStatus = peer.emojiStatus {',
+        f'else if let emojiStatus = {projected("component.context", "peer")}?.emojiStatus {{')
+    # This account switcher has a separate account argument. Only the current
+    # signed-in account matches the shared projection's explicit peer-id guard.
+    edit(CROSS_SCREEN_FILES[9], 'if let emojiStatus = user.emojiStatus {',
+        f'if let emojiStatus = {projected("self.item.context", "self.item.peer")}?.emojiStatus {{')
+
+    # Native author headers, reply snippets, forwarded names, and inline
+    # message decorations. The actual Message and Peer models are untouched.
+    bubble = CROSS_SCREEN_FILES[10]
+    edit(bubble, 'switch effectiveAuthor.nameColor {',
+        f'switch {projected("item.context", "EnginePeer(effectiveAuthor)")}?.nameColor {{', count=2)
+    edit(bubble, 'else if let emojiStatus = effectiveAuthor.emojiStatus {',
+        f'else if let emojiStatus = {projected("item.context", "EnginePeer(effectiveAuthor)")}?.emojiStatus {{')
+    edit(bubble, '            if case let .starGift(_, _, _, slug, _, _, _, _, _) = peer.emojiStatus?.content {',
+        '''            if peer.id == item.context.account.peerId,
+                LocalAppearancePreview.renderedPeer(item.context, peer: EnginePeer(peer))?.emojiStatus != peer.emojiStatus {
+                return
+            }
+            if case let .starGift(_, _, _, slug, _, _, _, _, _) = peer.emojiStatus?.content {''')
+    for file, context in [(CROSS_SCREEN_FILES[11], 'arguments.context'), (CROSS_SCREEN_FILES[12], 'context')]:
+        edit(file, 'switch author?.nameColor {',
+            f'switch {projected(context, "author.map { EnginePeer($0) }")}?.nameColor {{')
+        edit(file, 'let backgroundEmojiId = author?.backgroundEmojiId',
+            f'let backgroundEmojiId = {projected(context, "author.map { EnginePeer($0) }")}?.backgroundEmojiId')
+    for file in CROSS_SCREEN_FILES[13:15]:
+        edit(file, 'switch author?.nameColor {',
+            f'switch {projected("item.context", "author.map { EnginePeer($0) }")}?.nameColor {{')
+    edit(CROSS_SCREEN_FILES[15], 'switch author.nameColor {',
+        f'switch {projected("item.context", "author")}?.nameColor {{')
+    edit(CROSS_SCREEN_FILES[16], 'if let nameColor = peer?.nameColor {',
+        f'if let nameColor = {projected("context", "peer")}?.nameColor {{')
+
+
 def apply(root):
     version = json.loads((root / 'versions.json').read_text())
     if version['app'] != '13.5' or version['xcode'] != '27.1':
@@ -727,8 +963,9 @@ def apply(root):
     apply_native_gift_picker(root)
     apply_settings_entry(root)
     apply_live_profile(root)
+    apply_cross_screen_appearance(root)
     if sys.platform == 'darwin':
-        subprocess.run(['xcrun', 'swiftc', '-frontend', '-parse', *[str(root / name) for name in (USER, PROFILE, GIFTS, SETTINGS, EMOJI_PICKER, ACCOUNT_LOCAL, HEADER, DATA, GRID)]], check=True)
+        subprocess.run(['xcrun', 'swiftc', '-frontend', '-parse', *[str(root / name) for name in (USER, PROFILE, GIFTS, SETTINGS, EMOJI_PICKER, ACCOUNT_LOCAL, HEADER, DATA, GRID, *CROSS_SCREEN_FILES)]], check=True)
     print('Applied native local appearance changes to the clean Telegram sources.')
 
 if __name__ == '__main__':
