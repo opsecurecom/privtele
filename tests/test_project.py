@@ -112,4 +112,17 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('import Foundation\\nimport TelegramCore\\nimport SwiftSignalKit', script)
         self.assertNotIn('withUpdatedFlags', script)
 
+    def test_complete_public_import_preserves_existing_artwork(self):
+        script=(ROOT/'scripts/apply_overlay.py').read_text()
+        for symbol in ('importedSourceUsername', 'importedPublicUsernames', 'importedCollectibleUsernames',
+                       'activeAliases = peer.usernames.filter', '!$0.flags.contains(.isEditable)',
+                       'seenUsernames.insert(alias.username.lowercased())',
+                       'state.count != nil', 'if canLoadMore && nextOffset == nil',
+                       'existingSlugs.insert(gift.slug.lowercased())', 'existingIds.insert(gift.id)',
+                       'UIPasteboard.general.string'):
+            self.assertIn(symbol, script)
+        self.assertNotIn('self.previewGifts = importedGifts', script)
+        self.assertNotIn('withUpdatedUsernames', script)
+        self.assertNotIn('withUpdatedPhone', script)
+
 if __name__=='__main__': unittest.main()
