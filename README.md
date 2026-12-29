@@ -2,18 +2,16 @@
 
 This branch is a fresh, **source-level** customization of the official Telegram iOS 13.5 checkout, pinned at commit `4334a025cfdfcbf10ed5d98d5f07914797e7c19f`. It does not compile or copy the previous Profile Studio, artwork grid, custom username, or status implementation. All real Telegram settings, account data, messaging, purchases and subscription entitlement checks are retained.
 
-## Preview controls
+## Profile customization
 
-Open **Settings → Appearance → Profile customization preview**. This opens Telegram's own appearance controller in a separate, local-only mode.
+Open **Settings → Appearance → Profile customization**. Telegram's existing Profile and Name appearance controls are used without sample profile or chat cards in customization mode. Use Apply, then reopen My Profile.
 
-- Use the existing native Profile and Name appearance controls to select available colors and background emoji.
-- The Emoji status preview uses the existing Telegram emoji selector and animated renderer.
-- The Premium appearance preview uses the existing Premium badge renderer; it does not subscribe the account or grant paid functionality.
-- Simulated Stars uses a labeled, non-spendable local amount. It is not written into the real Stars wallet.
-- Browse the native collectible picker, or enter an exact Telegram collectible URL (e.g. `https://t.me/nft/Name-123`) or slug. The app requests the actual collectible and renders its real model, backdrop and pattern via the original GiftItemComponent. No Unicode emoji substitutes or fabricated gift records.
-- Save preview stores the selection on the device, scoped to the current account and peer. Reopen this panel to see the saved draft.
+- Select available profile colors, backgrounds and animated emoji statuses. The standard self-profile header consumes the saved appearance when rendering, without altering the real account model.
+- The decorative Premium star uses the native badge renderer with an orange outline; it is not a subscription.
+- Simulated Stars is a non-spendable local setting; it does not change the live wallet or purchasing screens.
+- Browse native collectibles or load an exact Telegram collectible URL or slug. The native Gifts tab shows the resolved artwork with its real model, pattern, backdrop and animation. Imported items are outlined in orange and are not included in real ownership counts, collection management or transfer actions. Tapping one opens the public gift details, including the actual owner.
 
-**Current scope:** the appearance draft renders in the two native appearance preview screens and their native collectible picker. It is not injected into the live profile, chat list, gift inventory, purchase screens, or wallet. Publicly available collectibles and emoji are subject to Telegram's actual API availability. The selected collectible can decorate the native profile preview as supported by Telegram; this does not add it to the account's Gifts tab. The real username is untouched. No new customization entry is added outside Settings → Appearance.
+**Scope:** the default (non-experimental) profile and settings header and the native Gifts pane have rendering integrations. The real username is unchanged. The experimental Profile v2 header, chat list/message name appearance, actual gift counts and Stars wallet are not changed. The single editor remains under Settings → Appearance. Artwork depends on publicly accessible Telegram API results. No special "local" text overlays, custom status text, duplicate artwork sections or fake account balances are rendered.
 
 ## Build
 
