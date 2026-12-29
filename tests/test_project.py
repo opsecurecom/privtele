@@ -37,88 +37,36 @@ class ProjectTests(unittest.TestCase):
             path=pathlib.Path(td)/'test.ipa';self.make_fixture(path,bundle='ph.telegra.Telegraph')
             with self.assertRaises(AssertionError): verify(path,'org.studiogram.ios')
 
-    def test_customization_has_no_network_or_session_api(self):
-        text=(ROOT/'overlay/ProfileStudio.swift').read_text()
-        for forbidden in ('URLSession','http://','https://','MTProto','LarpSessionExporter','api/session/export','import TelegramCore','import AccountContext','SecItemCopyMatching'):
-            self.assertNotIn(forbidden,text)
-        self.assertIn('let status = "Custom"',text)
-        self.assertIn('studiogram.profile.appearance.v1.', text)
-        self.assertIn('defaults.removeObject(forKey: legacyKey)', text)
-        self.assertIn('UserDefaults.standard.removeObject(forKey: legacyKey)', text)
-        self.assertNotIn('let status = "Local"',text)
-        self.assertIn('UserDefaults.standard',text)
-
-    def test_profile_integration_targets_both_screens(self):
+    def test_clean_native_source_and_single_settings_entry(self):
         script=(ROOT/'scripts/apply_overlay.py').read_text()
-        for target in ('PeerInfoHeaderNode.swift','PeerInfoProfileItems.swift','ProfileScreenComponent.swift'):
-            self.assertIn(target,script)
-        self.assertIn('apply_live_profile(root)',script)
-        self.assertIn('peer?.id == self.context.account.peerId',script)
-        self.assertIn('component.peerId == component.context.account.peerId',script)
-        self.assertIn('Artwork collection · not owned',script)
+        self.assertIn('UserApperanceScreen.swift', script)
+        self.assertIn('PeerNameColorProfilePreviewItem.swift', script)
+        self.assertIn('GiftListItemComponent.swift', script)
+        self.assertIn('UserAppearanceScreen(context: context, localPreview: true)', script)
+        self.assertEqual(script.count('entries.append(.localProfilePreview(presentationData.theme))'), 1)
+        self.assertNotIn('apply_live_profile(root)', script)
+        self.assertNotIn('StudioGiftPreviewGrid', script)
+        self.assertNotIn('StudioProfileIntegration', script)
+        self.assertNotIn('ProfileStudio.swift', script)
 
-    def test_native_gifts_preview_is_passive_and_separated(self):
+    def test_local_draft_and_purchase_boundary(self):
         script=(ROOT/'scripts/apply_overlay.py').read_text()
-        grid=(ROOT/'overlay/StudioGiftPreviewGrid.swift').read_text()
-        for required in ('GiftsListView.swift','PeerInfoData.swift','studioHasLocalCollectiblePreviews','!self.canSelect','!self.isReordering','!self.isCollection','self.profileGifts.currentState?.filter == .All'):
-            self.assertIn(required,script)
-        for required in ('subject: .preview(attributes:', 'case .originalInfo: return false','Artwork collection · not owned','isUserInteractionEnabled = false'):
-            self.assertIn(required,grid)
-        for forbidden in ('StarGiftReference','ProfileGiftsContext.State.StarGift','subject: .uniqueGift','transferGift','sendGift','resellPrice:', 'purchase'):
-            if forbidden == 'purchase':
-                self.assertNotIn('purchase(',grid)
-            else:
-                self.assertNotIn(forbidden,grid)
-        self.assertNotIn('studioDetails',script)
-        self.assertNotIn('case profileStudio',script)
+        for symbol in ('LocalAppearancePreview: Codable', 'UserDefaults.standard', 'try self.localDraft(resolvedState).save(component.context)', 'guard self.component?.localPreview != true else { return }', 'guard self?.controller?.localAppearancePreview != true else { return }', 'if isPreview && controller.localAppearancePreview', 'if !component.localPreview, let gift = selectedGift'):
+            self.assertIn(symbol, script)
+        # The local state has no server account mutations or entitlement override.
+        model=script.split("LOCAL_MODEL = ", 1)[1].split('def apply_native_appearance', 1)[0]
+        self.assertNotIn('updateNameColorAndEmoji', model)
+        self.assertNotIn('setEmojiStatus', model)
+        self.assertNotIn('starsContext', model)
+        self.assertNotIn('isPremium =', script)
 
-    def test_reference_lookup_is_display_only(self):
-        helper=(ROOT/'overlay/StudioProfileIntegration.swift').read_text()
-        for required in ('getUniqueStarGift(slug:', 'resolvePeerByName(name:', 'gift.title', 'gift.number', 'case .originalInfo: return false', 'JSONEncoder().encode(artwork)'):
-            self.assertIn(required,helper)
-        for forbidden in ('URLSession','transferGift','updatePeer','purchase','sendGift','gift.reference','gift.owner','user.firstName','user.phone','user.username'):
-            self.assertNotIn(forbidden,helper)
-
-    def test_editor_compatibility_and_custom_colors(self):
-        editor=(ROOT/'overlay/ProfileStudio.swift').read_text()
-        for required in ('var username: String?','var phone: String?','PHPickerViewController','ColorPicker("Center color"','ColorPicker("Edge color"','lookupProfile','lookupArtwork'):
-            self.assertIn(required,editor)
-        self.assertNotIn('PhotosPickerItem',editor)
-
-    def test_appearance_entry_is_explicit_and_profile_actions_removed(self):
+    def test_gift_lookup_is_read_only(self):
         script=(ROOT/'scripts/apply_overlay.py').read_text()
-        for required in ('ThemeSettingsController.swift','Custom profile appearance','apply_appearance_settings_entry(root)','presentDetail ='):
-            self.assertIn(required,script)
-        for forbidden in ('PrivacySettings*.swift','studioCopy','studioEdit','apply_hidden_settings_entry'):
-            self.assertNotIn(forbidden,script)
-
-    def test_profile_import_uses_public_cosmetic_data(self):
-        helper=(ROOT/'overlay/StudioProfileIntegration.swift').read_text()
-        for required in ('filter: [.unique, .displayed]', 'entry.savedToProfile', 'state.filteredGifts.prefix(50)', 'StudioPublicProfileLook(colors: colors, artworks: artwork)', 'peer.id != context.account.peerId'):
-            self.assertIn(required,helper)
-        for forbidden in ('entry.reference', 'entry.fromPeer', 'gift.owner', 'gift.slug', 'gift.id'):
-            self.assertNotIn(forbidden,helper)
-
-    def test_custom_indicator_keeps_real_status_and_detail_uses_animation(self):
-        script=(ROOT/'scripts/apply_overlay.py').read_text()
-        grid=(ROOT/'overlay/StudioGiftPreviewGrid.swift').read_text()
-        self.assertIn('presentationData.strings.Presence_online +',script)
-        self.assertIn('self.snapshot?.statusText ?? ""',script)
-        self.assertNotIn('appearance.name + " · Preview"',script)
-        self.assertIn('label.text = String(item.title.prefix(64))',grid)
-        self.assertIn('Artwork collection · not owned',grid)
-        self.assertIn('Artwork reference · not owned',grid)
-        self.assertGreaterEqual(grid.count('allowAnimations: !UIAccessibility.isReduceMotionEnabled'),2)
-        self.assertIn('animatedArt.update(',grid)
-        self.assertIn('studiogram.profile.appearance.v1.', grid)
-        self.assertIn('?? defaults.data(forKey: "studiogram.local.preview.v1." + accountKey)', grid)
-
-    def test_gift_detail_has_no_private_type_in_public_api(self):
-        grid=(ROOT/'overlay/StudioGiftPreviewGrid.swift').read_text()
-        self.assertIn('let serial: String?',grid)
-        self.assertIn('private final class StudioGiftDetailSheet',grid)
-        self.assertIn('presentDetail?(StudioGiftDetailSheet(item:',grid)
-        self.assertNotIn('public var onTap: ((StudioGiftPreview)',grid)
-        self.assertNotIn('Owned by',grid)
+        self.assertIn('getUniqueStarGift(slug: slug)', script)
+        self.assertIn('Collectible previews', script)
+        self.assertIn('Appearance preview only. Subscription, ownership and balances are unchanged.', script)
+        self.assertNotIn('StarGiftReference', script)
+        self.assertNotIn('transferGift(', script)
+        self.assertNotIn('sendGift(', script)
 
 if __name__=='__main__': unittest.main()
