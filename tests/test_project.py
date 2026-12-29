@@ -93,4 +93,19 @@ class ProjectTests(unittest.TestCase):
         self.assertNotIn('self.starsProducts.append', live)
         self.assertIn('hasArtwork', live)
 
+    def test_public_appearance_import_and_shared_projection(self):
+        module=load('apply_overlay')
+        script=(ROOT/'scripts/apply_overlay.py').read_text()
+        self.assertIn('resolvePeerByName(name: username, referrer: nil)', script)
+        self.assertIn('filter: [.unique, .displayed]', script)
+        self.assertIn('state.filteredGifts where entry.savedToProfile', script)
+        self.assertIn('guard !self.publicImportPending', script)
+        self.assertIn('peer.id == context.account.peerId, let draft = load(context)', script)
+        self.assertIn('LocalAppearancePreview.updates(context)', script)
+        self.assertEqual(len(module.CROSS_SCREEN_FILES), len(set(module.CROSS_SCREEN_FILES)))
+        self.assertTrue(any('ProfileSnapshotAdapter' in f for f in module.CROSS_SCREEN_FILES))
+        self.assertTrue(any('ChatMessageBubbleItemNode' in f for f in module.CROSS_SCREEN_FILES))
+        self.assertIn('import Foundation\\nimport TelegramCore\\nimport SwiftSignalKit', script)
+        self.assertNotIn('withUpdatedFlags', script)
+
 if __name__=='__main__': unittest.main()
