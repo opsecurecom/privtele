@@ -49,6 +49,9 @@ private struct LocalAppearancePreview: Codable, Equatable {
     var premium: Bool
     var simulatedStars: Int64
     var giftSlugs: [String]
+    var importedSourceUsername: String?
+    var importedPublicUsernames: [String]?
+    var importedCollectibleUsernames: [String]?
 
     private static func key(_ context: AccountContext) -> String {
         return "studiogram.native-preview.v2." + String(context.account.id.int64) + "." + String(context.account.peerId.id._internalGetInt64Value())
@@ -97,6 +100,9 @@ def apply_native_appearance(root):
         private var previewGiftInput = ""
         private var previewGiftSlugs: [String] = []
         private var previewGifts: [StarGift.UniqueGift] = []
+        private var importedSourceUsername: String?
+        private var importedPublicUsernames: [String] = []
+        private var importedCollectibleUsernames: [String] = []
         private let localReads = DisposableSet()
         private let localGiftLookup = MetaDisposable()
         private var publicImportPending = false
@@ -125,7 +131,10 @@ def apply_native_appearance(root):
                 status: resolvedState.emojiStatus,
                 premium: false,
                 simulatedStars: Int64(self.previewStarsText) ?? 0,
-                giftSlugs: self.previewGiftSlugs
+                giftSlugs: self.previewGiftSlugs,
+                importedSourceUsername: self.importedSourceUsername,
+                importedPublicUsernames: self.importedSourceUsername == nil ? nil : self.importedPublicUsernames,
+                importedCollectibleUsernames: self.importedSourceUsername == nil ? nil : self.importedCollectibleUsernames
             )
         }
 
@@ -146,6 +155,9 @@ def apply_native_appearance(root):
                 self.updatedPeerStatus = .some(stored.status)
                 self.previewStarsText = String(stored.simulatedStars)
                 self.previewGiftSlugs = stored.giftSlugs
+                self.importedSourceUsername = stored.importedSourceUsername
+                self.importedPublicUsernames = stored.importedPublicUsernames ?? []
+                self.importedCollectibleUsernames = stored.importedCollectibleUsernames ?? []
 
                 var ids = [stored.nameBackground, stored.profileBackground, stored.status?.fileId].compactMap { $0 }
                 if let status = stored.status, case let .starGift(_, _, _, _, pattern, _, _, _, _) = status.content {
@@ -273,6 +285,26 @@ def apply_native_appearance(root):
                     self.localGiftError("Telegram could not find this exact username. Open its profile in Telegram and try again.")
                     return
                 }
+                // Store all actively published aliases as references in this editor.
+                // They are not assigned to the signed-in peer or used as identity.
+                var seenUsernames = Set<String>()
+                var publicUsernames: [String] = []
+                if let primary = peer.addressName, !primary.isEmpty,
+                    seenUsernames.insert(primary.lowercased()).inserted {
+                    publicUsernames.append(primary)
+                }
+                let activeAliases = peer.usernames.filter { $0.flags.contains(.isActive) }
+                for alias in activeAliases {
+                    if seenUsernames.insert(alias.username.lowercased()).inserted {
+                        publicUsernames.append(alias.username)
+                    }
+                }
+                self.importedSourceUsername = username
+                self.importedPublicUsernames = publicUsernames
+                self.importedCollectibleUsernames = activeAliases.filter {
+                    !$0.flags.contains(.isEditable)
+                }.map { $0.username }
+
                 // Copy only public appearance fields. No name, username, phone,
                 // avatar, identity, messages, paid flags or account rights.
                 self.selectedNameGift = nil
@@ -303,7 +335,10 @@ def apply_native_appearance(root):
                 var didFinish = false
                 reads.add((gifts.state |> deliverOnMainQueue).start(next: { [weak self, weak reads, gifts] state in
                     guard let self, reads != nil, !didFinish else { return }
-                    guard case let .ready(canLoadMore, nextOffset) = state.dataState else { return }
+                    // A filtered context initially exposes its unfiltered placeholder
+                    // (.ready(true, nil), count == nil). Never finalize that placeholder.
+                    guard state.count != nil, case let .ready(canLoadMore, nextOffset) = state.dataState else { return }
+                    if canLoadMore && nextOffset == nil { return }
                     for entry in state.filteredGifts where entry.savedToProfile {
                         if case let .unique(gift) = entry.gift, !importedGifts.contains(where: { $0.id == gift.id }) {
                             importedGifts.append(gift)
@@ -312,13 +347,19 @@ def apply_native_appearance(root):
                     if canLoadMore, let nextOffset, offsets.insert(nextOffset).inserted {
                         gifts.loadMore()
                     } else {
-                        // Replace only the draft collection. Native own gifts
-                        // and the live balance are unaffected.
+                        // Merge decorative collectibles without deleting the user's
+                        // manually added artwork or changing the native collection.
                         didFinish = true
                         self.publicImportPending = false
-                        self.previewGifts = importedGifts
-                        self.previewGiftSlugs = importedGifts.map { $0.slug }
+                        var existingIds = Set(self.previewGifts.map { $0.id })
+                        var existingSlugs = Set(self.previewGiftSlugs.map { $0.lowercased() })
                         for gift in importedGifts {
+                            if existingIds.insert(gift.id).inserted {
+                                self.previewGifts.append(gift)
+                            }
+                            if existingSlugs.insert(gift.slug.lowercased()).inserted {
+                                self.previewGiftSlugs.append(gift.slug)
+                            }
                             for attribute in gift.attributes {
                                 switch attribute {
                                 case let .model(_, file, _, _), let .pattern(_, file, _):
@@ -340,7 +381,7 @@ def apply_native_appearance(root):
             func title(_ text: String) -> AnyComponent<Empty> {
                 return AnyComponent(MultilineTextComponent(text: .plain(NSAttributedString(string: text, font: Font.regular(17.0), textColor: theme.list.itemPrimaryTextColor))))
             }
-            return [
+            var items: [AnyComponentWithIdentity<Empty>] = [
                 AnyComponentWithIdentity(id: "localStatus", component: AnyComponent(ListActionItemComponent(
                     theme: theme, style: .glass, title: title("Emoji status preview"),
                     icon: ListActionItemComponent.Icon(component: AnyComponentWithIdentity(id: 0, component: AnyComponent(EmojiActionIconComponent(
@@ -382,6 +423,26 @@ def apply_native_appearance(root):
                     action: { [weak self] _ in self?.importPreviewGift() }
                 )))
             ]
+            if let source = self.importedSourceUsername, !self.importedPublicUsernames.isEmpty {
+                // One native list row, only within the existing editor after import.
+                // Tap to copy every known public alias as text; no live profile spoofing.
+                let collectibleAliases = Set(self.importedCollectibleUsernames.map { $0.lowercased() })
+                let aliases = self.importedPublicUsernames.map { "@" + $0 }
+                let displayAliases = self.importedPublicUsernames.map {
+                    "@" + $0 + (collectibleAliases.contains($0.lowercased()) ? " (collectible)" : "")
+                }
+                let display = "Imported from @" + source + ":\\n" + displayAliases.joined(separator: "\\n")
+                items.append(AnyComponentWithIdentity(id: "importedPublicUsernames", component: AnyComponent(ListActionItemComponent(
+                    theme: theme, style: .glass, title: AnyComponent(MultilineTextComponent(
+                        text: .plain(NSAttributedString(string: display, font: Font.regular(15.0), textColor: theme.list.itemPrimaryTextColor)),
+                        maximumNumberOfLines: 0
+                    )),
+                    action: { _ in
+                        UIPasteboard.general.string = aliases.joined(separator: "\\n")
+                    }
+                ))))
+            }
+            return items
         }
 
         private func applySettings() {''')
@@ -621,7 +682,7 @@ def apply_live_profile(root):
     model = LOCAL_MODEL.replace('private struct LocalAppearancePreview', 'public struct LocalAppearancePreview')
     model = re.sub(r'^    var (\w+:)', r'    public var \1', model, flags=re.M)
     model = model.replace('    static func load', '    public static func load').replace('    func save', '    public func save')
-    model = model.replace('    private static func key', '''    public init(nameColorPreset: Int32?, nameCollectible: PeerCollectibleColor?, profileColor: Int32?, nameBackground: Int64?, profileBackground: Int64?, status: PeerEmojiStatus?, premium: Bool, simulatedStars: Int64, giftSlugs: [String]) {
+    model = model.replace('    private static func key', '''    public init(nameColorPreset: Int32?, nameCollectible: PeerCollectibleColor?, profileColor: Int32?, nameBackground: Int64?, profileBackground: Int64?, status: PeerEmojiStatus?, premium: Bool, simulatedStars: Int64, giftSlugs: [String], importedSourceUsername: String? = nil, importedPublicUsernames: [String]? = nil, importedCollectibleUsernames: [String]? = nil) {
         self.nameColorPreset = nameColorPreset
         self.nameCollectible = nameCollectible
         self.profileColor = profileColor
@@ -631,6 +692,9 @@ def apply_live_profile(root):
         self.premium = premium
         self.simulatedStars = simulatedStars
         self.giftSlugs = giftSlugs
+        self.importedSourceUsername = importedSourceUsername
+        self.importedPublicUsernames = importedPublicUsernames
+        self.importedCollectibleUsernames = importedCollectibleUsernames
     }
 
     /// Presentation-only value. Never assign this to an account, peer store, or request.
