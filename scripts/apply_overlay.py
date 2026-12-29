@@ -225,21 +225,52 @@ def apply_native_appearance(root):
         }
 
         private func importPublicAppearance(_ input: String, context: AccountContext) {
-            let username = input.hasPrefix("@") ? String(input.dropFirst()) : String(input.dropFirst("https://t.me/".count))
+            let username = (input.hasPrefix("@") ? String(input.dropFirst()) : String(input.dropFirst("https://t.me/".count))).lowercased()
             guard username.range(of: "^[A-Za-z0-9_]{3,32}$", options: .regularExpression) != nil else {
                 self.localGiftError("Enter a valid Telegram username.")
                 return
             }
+
+            // Resolve the public handle first, bypassing older cached misses.
+            // If that fails, use the same search APIs as Telegram's peer search.
+            // Never import a fuzzy match or an inactive collectible username.
+            let matchesUsername: (EnginePeer) -> Bool = { peer in
+                guard case .user = peer, peer.id != context.account.peerId else { return false }
+                if peer.addressName?.lowercased() == username { return true }
+                return peer.usernames.contains(where: {
+                    $0.flags.contains(.isActive) && $0.username.lowercased() == username
+                })
+            }
+            let lookup = context.engine.peers.resolvePeerByName(name: username, referrer: nil, ageLimit: 0)
+            |> filter { result in
+                if case .result = result { return true }
+                return false
+            }
+            |> mapToSignal { result -> Signal<EnginePeer?, NoError> in
+                if case let .result(peer) = result, let peer, matchesUsername(peer) {
+                    return .single(peer)
+                }
+                return context.engine.contacts.searchLocalPeers(query: username, scope: .privateChats)
+                |> take(1)
+                |> mapToSignal { peers -> Signal<EnginePeer?, NoError> in
+                    if let exact = peers.compactMap({ $0.peer }).first(where: matchesUsername) {
+                        return .single(exact)
+                    }
+                    return context.engine.contacts.searchRemotePeers(query: username, scope: .privateChats)
+                    |> map { local, remote in
+                        return (local + remote).map { $0.peer }.first(where: matchesUsername)
+                    }
+                }
+            }
+            |> take(1)
             self.publicImportPending = true
             let reads = DisposableSet()
             self.localGiftLookup.set(reads)
-            reads.add((context.engine.peers.resolvePeerByName(name: username, referrer: nil)
-            |> deliverOnMainQueue).start(next: { [weak self, weak reads] result in
+            reads.add((lookup |> deliverOnMainQueue).start(next: { [weak self, weak reads] peer in
                 guard let self, let reads else { return }
-                guard case let .result(peer) = result else { return }
-                guard let peer, case .user = peer, peer.id != context.account.peerId else {
+                guard let peer else {
                     self.publicImportPending = false
-                    self.localGiftError("Choose another accessible user profile.")
+                    self.localGiftError("Telegram could not find this exact username. Open its profile in Telegram and try again.")
                     return
                 }
                 // Copy only public appearance fields. No name, username, phone,
