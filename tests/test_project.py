@@ -84,7 +84,12 @@ class ProjectTests(unittest.TestCase):
         self.assertNotIn('withUpdatedFlags', live)
         self.assertIn('self.starsItems[itemId] = (nil, visibleItem)', live)
         self.assertIn('subject: .uniqueGift(gift, nil)', live)
-        self.assertIn('outline: .orange', live)
+        self.assertNotIn('markDecoration', live)
+        self.assertNotIn('paintpalette.fill', live)
+        self.assertNotIn('peer.isPremium || simulatedPremium', live)
+        self.assertNotIn('id: "localPremium"', script)
+        self.assertNotIn('outline: .orange', live)
+        self.assertNotIn('systemOrange', live)
         self.assertNotIn('self.starsProducts.append', live)
         self.assertIn('hasArtwork', live)
 
