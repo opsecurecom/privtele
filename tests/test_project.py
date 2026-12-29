@@ -44,7 +44,7 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('GiftListItemComponent.swift', script)
         self.assertIn('UserAppearanceScreen(context: context, localPreview: true)', script)
         self.assertEqual(script.count('entries.append(.localProfilePreview(presentationData.theme))'), 1)
-        self.assertNotIn('apply_live_profile(root)', script)
+        self.assertIn('apply_live_profile(root)', script)
         self.assertNotIn('StudioGiftPreviewGrid', script)
         self.assertNotIn('StudioProfileIntegration', script)
         self.assertNotIn('ProfileStudio.swift', script)
@@ -58,15 +58,34 @@ class ProjectTests(unittest.TestCase):
         self.assertNotIn('updateNameColorAndEmoji', model)
         self.assertNotIn('setEmojiStatus', model)
         self.assertNotIn('starsContext', model)
-        self.assertNotIn('isPremium =', script)
+        self.assertNotRegex(script, r'isPremium\s*=(?!=)')
 
     def test_gift_lookup_is_read_only(self):
         script=(ROOT/'scripts/apply_overlay.py').read_text()
         self.assertIn('getUniqueStarGift(slug: slug)', script)
-        self.assertIn('Collectible previews', script)
-        self.assertIn('Appearance preview only. Subscription, ownership and balances are unchanged.', script)
+        self.assertIn('Collectibles', script)
+        self.assertIn('Decorative collectible, not owned', script)
         self.assertNotIn('StarGiftReference', script)
         self.assertNotIn('transferGift(', script)
         self.assertNotIn('sendGift(', script)
+
+
+    def test_native_live_rendering_is_isolated(self):
+        script=(ROOT/'scripts/apply_overlay.py').read_text()
+        live=script.split('def apply_live_profile(root):', 1)[1]
+        for symbol in ('PeerInfoHeaderNode.swift','PeerInfoData.swift','GiftsListView.swift'):
+            self.assertIn(symbol, script)
+        self.assertIn('self.peer = peer', live)
+        self.assertIn('appearancePeer?.effectiveProfileColor', live)
+        self.assertIn('peer?.id == self.context.account.peerId', live)
+        self.assertIn('withUpdatedProfileColor', live)
+        self.assertIn('withUpdatedProfileBackgroundEmojiId', live)
+        self.assertIn('withUpdatedEmojiStatus', live)
+        self.assertNotIn('withUpdatedFlags', live)
+        self.assertIn('self.starsItems[itemId] = (nil, visibleItem)', live)
+        self.assertIn('subject: .uniqueGift(gift, nil)', live)
+        self.assertIn('outline: .orange', live)
+        self.assertNotIn('self.starsProducts.append', live)
+        self.assertIn('hasArtwork', live)
 
 if __name__=='__main__': unittest.main()
