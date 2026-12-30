@@ -125,4 +125,29 @@ class ProjectTests(unittest.TestCase):
         self.assertNotIn('withUpdatedUsernames', script)
         self.assertNotIn('withUpdatedPhone', script)
 
+    def test_demo_identity_is_profile_only(self):
+        script=(ROOT/'scripts/apply_overlay.py').read_text()
+        project=load('apply_overlay')
+        model=script.split('/// Presentation-only value.', 1)[1].split('private static let appearanceDidChange', 1)[0]
+        self.assertNotIn('demoDisplayName', model)
+        self.assertNotIn('demoPhone', model)
+        self.assertNotIn('demoAliases', model)
+        self.assertNotIn('premium', model)
+        patch=script.split('def apply_marked_self_profile(root):', 1)[1].split('def apply(root):', 1)[0]
+        for symbol in (
+            'showDemo: Bool = false',
+            'showDemo && isMyProfile && peer.id == context.account.peerId',
+            'showDemo: !self.isEditing',
+            'self.isMyProfile, !self.isSettings, let localAppearance',
+            'ProfileRowInteraction(tap: .none, menu: [])',
+            'isMyProfile && user.id == context.account.peerId',
+            'text: phone, textColor: .accent, action: nil',
+        ):
+            self.assertIn(symbol, patch)
+        self.assertEqual(patch.count('"Demo · "'), 2)
+        self.assertIn('demoUsername: self.demoUsernameText', script)
+        self.assertIn('self.demoNameText = peer.compactDisplayTitle', script)
+        self.assertIn('self.demoUsernameText = publicUsernames.first', script)
+        self.assertTrue(callable(project.apply_marked_self_profile))
+
 if __name__=='__main__': unittest.main()
