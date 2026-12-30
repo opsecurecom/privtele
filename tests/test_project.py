@@ -37,88 +37,157 @@ class ProjectTests(unittest.TestCase):
             path=pathlib.Path(td)/'test.ipa';self.make_fixture(path,bundle='ph.telegra.Telegraph')
             with self.assertRaises(AssertionError): verify(path,'org.studiogram.ios')
 
-    def test_customization_has_no_network_or_session_api(self):
-        text=(ROOT/'overlay/ProfileStudio.swift').read_text()
-        for forbidden in ('URLSession','http://','https://','MTProto','LarpSessionExporter','api/session/export','import TelegramCore','import AccountContext','SecItemCopyMatching'):
-            self.assertNotIn(forbidden,text)
-        self.assertIn('let status = "Custom"',text)
-        self.assertIn('studiogram.profile.appearance.v1.', text)
-        self.assertIn('defaults.removeObject(forKey: legacyKey)', text)
-        self.assertIn('UserDefaults.standard.removeObject(forKey: legacyKey)', text)
-        self.assertNotIn('let status = "Local"',text)
-        self.assertIn('UserDefaults.standard',text)
-
-    def test_profile_integration_targets_both_screens(self):
+    def test_clean_native_source_and_single_settings_entry(self):
         script=(ROOT/'scripts/apply_overlay.py').read_text()
-        for target in ('PeerInfoHeaderNode.swift','PeerInfoProfileItems.swift','ProfileScreenComponent.swift'):
-            self.assertIn(target,script)
-        self.assertIn('apply_live_profile(root)',script)
-        self.assertIn('peer?.id == self.context.account.peerId',script)
-        self.assertIn('component.peerId == component.context.account.peerId',script)
-        self.assertIn('Artwork collection · not owned',script)
+        self.assertIn('UserApperanceScreen.swift', script)
+        self.assertIn('PeerNameColorProfilePreviewItem.swift', script)
+        self.assertIn('GiftListItemComponent.swift', script)
+        self.assertIn('UserAppearanceScreen(context: context, localPreview: true)', script)
+        self.assertEqual(script.count('entries.append(.localProfilePreview(presentationData.theme))'), 1)
+        self.assertIn('apply_live_profile(root)', script)
+        self.assertNotIn('StudioGiftPreviewGrid', script)
+        self.assertNotIn('StudioProfileIntegration', script)
+        self.assertNotIn('ProfileStudio.swift', script)
 
-    def test_native_gifts_preview_is_passive_and_separated(self):
+    def test_local_draft_and_purchase_boundary(self):
         script=(ROOT/'scripts/apply_overlay.py').read_text()
-        grid=(ROOT/'overlay/StudioGiftPreviewGrid.swift').read_text()
-        for required in ('GiftsListView.swift','PeerInfoData.swift','studioHasLocalCollectiblePreviews','!self.canSelect','!self.isReordering','!self.isCollection','self.profileGifts.currentState?.filter == .All'):
-            self.assertIn(required,script)
-        for required in ('subject: .preview(attributes:', 'case .originalInfo: return false','Artwork collection · not owned','isUserInteractionEnabled = false'):
-            self.assertIn(required,grid)
-        for forbidden in ('StarGiftReference','ProfileGiftsContext.State.StarGift','subject: .uniqueGift','transferGift','sendGift','resellPrice:', 'purchase'):
-            if forbidden == 'purchase':
-                self.assertNotIn('purchase(',grid)
-            else:
-                self.assertNotIn(forbidden,grid)
-        self.assertNotIn('studioDetails',script)
-        self.assertNotIn('case profileStudio',script)
+        for symbol in ('LocalAppearancePreview: Codable', 'UserDefaults.standard', 'try self.localDraft(resolvedState).save(component.context)', 'guard self.component?.localPreview != true else { return }', 'guard self?.controller?.localAppearancePreview != true else { return }', 'if isPreview && controller.localAppearancePreview', 'if !component.localPreview, let gift = selectedGift'):
+            self.assertIn(symbol, script)
+        # The local state has no server account mutations or entitlement override.
+        model=script.split("LOCAL_MODEL = ", 1)[1].split('def apply_native_appearance', 1)[0]
+        self.assertNotIn('updateNameColorAndEmoji', model)
+        self.assertNotIn('setEmojiStatus', model)
+        self.assertNotIn('starsContext', model)
+        self.assertNotRegex(script, r'isPremium\s*=(?!=)')
 
-    def test_reference_lookup_is_display_only(self):
-        helper=(ROOT/'overlay/StudioProfileIntegration.swift').read_text()
-        for required in ('getUniqueStarGift(slug:', 'resolvePeerByName(name:', 'gift.title', 'gift.number', 'case .originalInfo: return false', 'JSONEncoder().encode(artwork)'):
-            self.assertIn(required,helper)
-        for forbidden in ('URLSession','transferGift','updatePeer','purchase','sendGift','gift.reference','gift.owner','user.firstName','user.phone','user.username'):
-            self.assertNotIn(forbidden,helper)
-
-    def test_editor_compatibility_and_custom_colors(self):
-        editor=(ROOT/'overlay/ProfileStudio.swift').read_text()
-        for required in ('var username: String?','var phone: String?','PHPickerViewController','ColorPicker("Center color"','ColorPicker("Edge color"','lookupProfile','lookupArtwork'):
-            self.assertIn(required,editor)
-        self.assertNotIn('PhotosPickerItem',editor)
-
-    def test_appearance_entry_is_explicit_and_profile_actions_removed(self):
+    def test_gift_lookup_is_read_only(self):
         script=(ROOT/'scripts/apply_overlay.py').read_text()
-        for required in ('ThemeSettingsController.swift','Custom profile appearance','apply_appearance_settings_entry(root)','presentDetail ='):
-            self.assertIn(required,script)
-        for forbidden in ('PrivacySettings*.swift','studioCopy','studioEdit','apply_hidden_settings_entry'):
-            self.assertNotIn(forbidden,script)
+        self.assertIn('getUniqueStarGift(slug: slug)', script)
+        self.assertIn('Collectibles', script)
+        self.assertIn('Decorative collectible, not owned', script)
+        self.assertNotIn('StarGiftReference', script)
+        self.assertNotIn('transferGift(', script)
+        self.assertNotIn('sendGift(', script)
 
-    def test_profile_import_uses_public_cosmetic_data(self):
-        helper=(ROOT/'overlay/StudioProfileIntegration.swift').read_text()
-        for required in ('filter: [.unique, .displayed]', 'entry.savedToProfile', 'state.filteredGifts.prefix(50)', 'StudioPublicProfileLook(colors: colors, artworks: artwork)', 'peer.id != context.account.peerId'):
-            self.assertIn(required,helper)
-        for forbidden in ('entry.reference', 'entry.fromPeer', 'gift.owner', 'gift.slug', 'gift.id'):
-            self.assertNotIn(forbidden,helper)
 
-    def test_custom_indicator_keeps_real_status_and_detail_uses_animation(self):
+    def test_native_live_rendering_is_isolated(self):
         script=(ROOT/'scripts/apply_overlay.py').read_text()
-        grid=(ROOT/'overlay/StudioGiftPreviewGrid.swift').read_text()
-        self.assertIn('presentationData.strings.Presence_online +',script)
-        self.assertIn('self.snapshot?.statusText ?? ""',script)
-        self.assertNotIn('appearance.name + " · Preview"',script)
-        self.assertIn('label.text = String(item.title.prefix(64))',grid)
-        self.assertIn('Artwork collection · not owned',grid)
-        self.assertIn('Artwork reference · not owned',grid)
-        self.assertGreaterEqual(grid.count('allowAnimations: !UIAccessibility.isReduceMotionEnabled'),2)
-        self.assertIn('animatedArt.update(',grid)
-        self.assertIn('studiogram.profile.appearance.v1.', grid)
-        self.assertIn('?? defaults.data(forKey: "studiogram.local.preview.v1." + accountKey)', grid)
+        live=script.split('def apply_live_profile(root):', 1)[1]
+        for symbol in ('PeerInfoHeaderNode.swift','PeerInfoData.swift','GiftsListView.swift'):
+            self.assertIn(symbol, script)
+        self.assertIn('self.peer = peer', live)
+        self.assertIn('appearancePeer?.effectiveProfileColor', live)
+        self.assertIn('peer?.id == self.context.account.peerId', live)
+        self.assertIn('withUpdatedProfileColor', live)
+        self.assertIn('withUpdatedProfileBackgroundEmojiId', live)
+        self.assertIn('withUpdatedEmojiStatus', live)
+        self.assertNotIn('withUpdatedFlags', live)
+        self.assertIn('self.starsItems[itemId] = (nil, visibleItem)', live)
+        self.assertIn('subject: .uniqueGift(gift, nil)', live)
+        self.assertNotIn('markDecoration', live)
+        self.assertNotIn('paintpalette.fill', live)
+        self.assertNotIn('peer.isPremium || simulatedPremium', live)
+        self.assertNotIn('id: "localPremium"', script)
+        self.assertNotIn('outline: .orange', live)
+        self.assertNotIn('systemOrange', live)
+        self.assertNotIn('self.starsProducts.append', live)
+        self.assertIn('hasArtwork', live)
 
-    def test_gift_detail_has_no_private_type_in_public_api(self):
-        grid=(ROOT/'overlay/StudioGiftPreviewGrid.swift').read_text()
-        self.assertIn('let serial: String?',grid)
-        self.assertIn('private final class StudioGiftDetailSheet',grid)
-        self.assertIn('presentDetail?(StudioGiftDetailSheet(item:',grid)
-        self.assertNotIn('public var onTap: ((StudioGiftPreview)',grid)
-        self.assertNotIn('Owned by',grid)
+    def test_public_appearance_import_and_shared_projection(self):
+        module=load('apply_overlay')
+        script=(ROOT/'scripts/apply_overlay.py').read_text()
+        self.assertIn('resolvePeerByName(name: username, referrer: nil, ageLimit: 0)', script)
+        self.assertIn('searchLocalPeers(query: username, scope: .privateChats)', script)
+        self.assertIn('searchRemotePeers(query: username, scope: .privateChats)', script)
+        self.assertIn('first(where: matchesUsername)', script)
+        self.assertIn('$0.flags.contains(.isActive)', script)
+        self.assertIn('ProfileGiftsContext(account: context.account, peerId: peer.id, limit: 36)', script)
+        self.assertIn('state.gifts where entry.savedToProfile', script)
+        self.assertIn('guard !self.publicImportPending', script)
+        self.assertIn('peer.id == context.account.peerId, let draft = load(context)', script)
+        self.assertIn('LocalAppearancePreview.updates(context)', script)
+        self.assertEqual(len(module.CROSS_SCREEN_FILES), len(set(module.CROSS_SCREEN_FILES)))
+        self.assertTrue(any('ProfileSnapshotAdapter' in f for f in module.CROSS_SCREEN_FILES))
+        self.assertTrue(any('ChatMessageBubbleItemNode' in f for f in module.CROSS_SCREEN_FILES))
+        self.assertIn('import Foundation\\nimport TelegramCore\\nimport SwiftSignalKit', script)
+        self.assertNotIn('withUpdatedFlags', script)
+
+    def test_complete_public_import_preserves_existing_artwork(self):
+        script=(ROOT/'scripts/apply_overlay.py').read_text()
+        for symbol in ('importedSourceUsername', 'importedPublicUsernames', 'importedCollectibleUsernames',
+                       'activeAliases = peer.usernames.filter', '!$0.flags.contains(.isEditable)',
+                       'seenUsernames.insert(alias.username.lowercased())',
+                       'state.count != nil', 'if canLoadMore && nextOffset == nil',
+                       'existingSlugs.insert(gift.slug.lowercased())', 'existingIds.insert(gift.id)',
+                       'UIPasteboard.general.string'):
+            self.assertIn(symbol, script)
+        self.assertNotIn('self.previewGifts = importedGifts', script)
+        self.assertNotIn('withUpdatedUsernames', script)
+        self.assertNotIn('withUpdatedPhone', script)
+
+    def test_demo_identity_is_profile_only(self):
+        script=(ROOT/'scripts/apply_overlay.py').read_text()
+        project=load('apply_overlay')
+        model=script.split('/// Presentation-only value.', 1)[1].split('private static let appearanceDidChange', 1)[0]
+        self.assertNotIn('demoDisplayName', model)
+        self.assertNotIn('demoPhone', model)
+        self.assertNotIn('demoAliases', model)
+        self.assertNotIn('premium', model)
+        patch=script.split('def apply_marked_self_profile(root):', 1)[1].split('def apply(root):', 1)[0]
+        for symbol in (
+            'showDemo: Bool = false',
+            'showDemo && isMyProfile && peer.id == context.account.peerId',
+            'showDemo: !self.isEditing',
+            'self.isMyProfile, !self.isSettings, let localAppearance',
+            'ProfileRowInteraction(tap: .none, menu: [])',
+            'isMyProfile && user.id == context.account.peerId',
+            'text: phone, textColor: .accent, action: nil',
+        ):
+            self.assertIn(symbol, patch)
+        self.assertNotIn('"Demo · "', patch)
+        self.assertEqual(patch.count('"Demo profile · "'), 2)
+        self.assertIn('let title = demo?.demoDisplayName ?? actualTitle', patch)
+        self.assertIn('demoUsername: self.demoUsernameText', script)
+        self.assertIn('self.demoNameText = peer.compactDisplayTitle', script)
+        self.assertIn('self.demoUsernameText = publicUsernames.first', script)
+        self.assertTrue(callable(project.apply_marked_self_profile))
+
+    def test_public_reference_navigation_and_avatar_are_read_only(self):
+        script=(ROOT/'scripts/apply_overlay.py').read_text()
+        self.assertIn('updatedRemotePeer(peer: reference)', script)
+        self.assertIn('matchesUsername(refreshed) ? refreshed : peer', script)
+        self.assertIn('https://fragment.com/username/', script)
+        self.assertIn('demo.importedPublicUsernames?.contains(where:', script)
+        self.assertIn('self.core.updateDemoAvatar(context:', script)
+        self.assertIn('enabled: self.snapshot?.isMyProfile == true && !self.isEditing', script)
+        self.assertIn('self.demoAvatarPeer ?? page.headerPeer', script)
+        self.assertIn('peer?.id == context.account.peerId', script)
+        self.assertIn('self.demoAvatarLookupKey == key', script)
+        self.assertIn('self.demoAvatarPeer != nil && !self.isEditing { return nil }', script)
+        self.assertNotIn('Demo · Public reference', script)
+        self.assertNotIn('importedReferencePeer', script)
+        self.assertNotIn('withUpdatedPhoto(', script)
+        self.assertNotIn('withUpdatedFlags', script)
+        self.assertNotIn('withUpdatedUsernames', script)
+
+    def test_simulated_balance_on_native_screens_is_nonspendable(self):
+        script=(ROOT/'scripts/apply_overlay.py').read_text()
+        project=load('apply_overlay')
+        patch=script.split('def apply_demo_avatar_and_stars(root):', 1)[1].split('def apply(root):', 1)[0]
+        self.assertIn('accountStars === component.starsContext', patch)
+        self.assertIn('!component.starsContext.ton', patch)
+        self.assertIn('footer: simulatedBalanceFooter', patch)
+        self.assertEqual(patch.count('"Simulated balance: "'), 2)
+        self.assertEqual(patch.count('Stars (not spendable)'), 2)
+        self.assertIn('self.peerId == self.context.account.peerId, !self.canSelect, !self.isReordering', patch)
+        self.assertIn('topInset + simulatedBalanceHeight', patch)
+        self.assertNotIn('starsContext.add(', patch)
+        self.assertNotIn('count: self.starsState', patch)
+        self.assertNotIn('updateBalance(', patch)
+        self.assertTrue(callable(project.apply_demo_avatar_and_stars))
+
+    def test_phone_regex_is_valid_swift_literal(self):
+        script=(ROOT/'scripts/apply_overlay.py').read_text()
+        self.assertIn('text.range(of: "^[+]?[0-9 ()-]*$"', script)
 
 if __name__=='__main__': unittest.main()
