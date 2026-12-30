@@ -483,14 +483,14 @@ def apply_native_appearance(root):
                 let displayAliases = self.importedPublicUsernames.map {
                     "@" + $0 + (collectibleAliases.contains($0.lowercased()) ? " (collectible)" : "")
                 }
-                let display = "Imported from @" + source + ":\\n" + displayAliases.joined(separator: "\\n")
+                let display = "Imported from @" + source + ":\n" + displayAliases.joined(separator: "\n")
                 items.append(AnyComponentWithIdentity(id: "importedPublicUsernames", component: AnyComponent(ListActionItemComponent(
                     theme: theme, style: .glass, title: AnyComponent(MultilineTextComponent(
                         text: .plain(NSAttributedString(string: display, font: Font.regular(15.0), textColor: theme.list.itemPrimaryTextColor)),
                         maximumNumberOfLines: 0
                     )),
                     action: { _ in
-                        UIPasteboard.general.string = aliases.joined(separator: "\\n")
+                        UIPasteboard.general.string = aliases.joined(separator: "\n")
                     }
                 ))))
             }
@@ -1125,7 +1125,7 @@ def apply_marked_self_profile(root):
         '        let title = peer.displayTitle(strings: strings, displayOrder: presentationData.nameDisplayOrder)',
         '''        let demo = showDemo && isMyProfile && peer.id == context.account.peerId ? LocalAppearancePreview.load(context) : nil
         let actualTitle = peer.displayTitle(strings: strings, displayOrder: presentationData.nameDisplayOrder)
-        let title = demo.map { "Demo · " + ($0.demoDisplayName ?? actualTitle) } ?? actualTitle''')
+        let title = demo.map { $0.demoDisplayName ?? actualTitle } ?? actualTitle''')
     replace(root, adapter,
         '            isPremium: peer.isPremium,',
         '            isPremium: peer.isPremium || demo?.premium == true,')
@@ -1179,7 +1179,7 @@ def apply_marked_self_profile(root):
     # Legacy profile: mark the actual My Profile header, never Settings.
     replace(root, HEADER, '            titleStringText = title\n',
         '''            if self.isMyProfile, !self.isSettings, let localAppearance {
-                title = "Demo · " + (localAppearance.demoDisplayName ?? title)
+                title = localAppearance.demoDisplayName ?? title
             }
             titleStringText = title
 ''')
