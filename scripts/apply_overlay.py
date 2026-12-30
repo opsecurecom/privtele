@@ -291,6 +291,15 @@ def apply_native_appearance(root):
                 }
             }
             |> take(1)
+            |> mapToSignal { peer -> Signal<EnginePeer?, NoError> in
+                guard let peer, let reference = PeerReference(peer._asPeer()) else { return .single(peer) }
+                return context.engine.peers.updatedRemotePeer(peer: reference)
+                |> map { refreshed -> EnginePeer? in
+                    return matchesUsername(refreshed) ? refreshed : peer
+                }
+                |> `catch` { _ in .single(peer) }
+            }
+            |> take(1)
             self.publicImportPending = true
             let reads = DisposableSet()
             self.localGiftLookup.set(reads)
@@ -326,7 +335,7 @@ def apply_native_appearance(root):
                 self.demoUsernameText = publicUsernames.first ?? ""
                 self.demoUsernameReset = ListTextFieldItemComponent.ResetText(value: self.demoUsernameText)
                 self.demoPremiumAppearance = peer.isPremium
-                // Do not import private phone numbers, avatars, messages or account rights.
+                // Do not copy private phone numbers, avatars, messages or account rights into the signed-in account. The public reference avatar is rendered only on the marked My Profile screen.
                 // Imported name and aliases are display-only on the marked My Profile screen.
                 self.selectedNameGift = nil
                 self.selectedProfileGift = nil
@@ -350,17 +359,17 @@ def apply_native_appearance(root):
                 // Use Telegram's public gift inventory query in read-only mode.
                 // Only displayed collectibles become artwork; references and
                 // genuine ownership are never imported into the signed-in account.
-                let gifts = ProfileGiftsContext(account: context.account, peerId: peer.id, filter: [.unique, .displayed], limit: 100)
+                let gifts = ProfileGiftsContext(account: context.account, peerId: peer.id, limit: 36)
                 var offsets = Set<String>()
                 var importedGifts: [StarGift.UniqueGift] = []
                 var didFinish = false
                 reads.add((gifts.state |> deliverOnMainQueue).start(next: { [weak self, weak reads, gifts] state in
                     guard let self, reads != nil, !didFinish else { return }
-                    // A filtered context initially exposes its unfiltered placeholder
-                    // (.ready(true, nil), count == nil). Never finalize that placeholder.
+                    // Native public list: wait for a ready page, then retain only
+                    // public displayed unique gifts. Never finalize an initial placeholder.
                     guard state.count != nil, case let .ready(canLoadMore, nextOffset) = state.dataState else { return }
                     if canLoadMore && nextOffset == nil { return }
-                    for entry in state.filteredGifts where entry.savedToProfile {
+                    for entry in state.gifts where entry.savedToProfile {
                         if case let .unique(gift) = entry.gift, !importedGifts.contains(where: { $0.id == gift.id }) {
                             importedGifts.append(gift)
                         }
@@ -423,7 +432,7 @@ def apply_native_appearance(root):
                     placeholder: "Sample phone number", characterLimit: 24, hasClearButton: true,
                     autocapitalizationType: .none, autocorrectionType: .no, returnKeyType: .done,
                     updated: { [weak self] text in self?.demoPhoneText = text },
-                    shouldUpdateText: { text in text.isEmpty || text.range(of: "^\\+?[0-9 ()-]*$", options: .regularExpression) != nil },
+                    shouldUpdateText: { text in text.isEmpty || text.range(of: "^[+]?[0-9 ()-]*$", options: .regularExpression) != nil },
                     onReturn: { [weak self] in self?.endEditing(true) }
                 ))),
                 AnyComponentWithIdentity(id: "demoPremium", component: AnyComponent(ListActionItemComponent(
@@ -483,14 +492,14 @@ def apply_native_appearance(root):
                 let displayAliases = self.importedPublicUsernames.map {
                     "@" + $0 + (collectibleAliases.contains($0.lowercased()) ? " (collectible)" : "")
                 }
-                let display = "Imported from @" + source + ":\n" + displayAliases.joined(separator: "\n")
+                let display = "Imported from @" + source + ":\\n" + displayAliases.joined(separator: "\\n")
                 items.append(AnyComponentWithIdentity(id: "importedPublicUsernames", component: AnyComponent(ListActionItemComponent(
                     theme: theme, style: .glass, title: AnyComponent(MultilineTextComponent(
                         text: .plain(NSAttributedString(string: display, font: Font.regular(15.0), textColor: theme.list.itemPrimaryTextColor)),
                         maximumNumberOfLines: 0
                     )),
                     action: { _ in
-                        UIPasteboard.general.string = aliases.joined(separator: "\n")
+                        UIPasteboard.general.string = aliases.joined(separator: "\\n")
                     }
                 ))))
             }
@@ -819,7 +828,8 @@ def apply_live_profile(root):
         a = data.index(start)
         b = data.index(end, a)
         original = data[a:b]
-        data = data[:a] + '                if !component.localPreview {\n' + ''.join('    ' + line if line.strip() else line for line in original.splitlines(keepends=True)) + '''                } else {
+        preview_condition = '                if !component.localPreview {\n'
+        data = data[:a] + preview_condition + ''.join('    ' + line if line.strip() else line for line in original.splitlines(keepends=True)) + '''                } else {
                     self.profilePreview.view?.removeFromSuperview()
                     self.namePreview.view?.removeFromSuperview()
                     self.previewEdgeEffectView.alpha = 0.0
@@ -1125,7 +1135,10 @@ def apply_marked_self_profile(root):
         '        let title = peer.displayTitle(strings: strings, displayOrder: presentationData.nameDisplayOrder)',
         '''        let demo = showDemo && isMyProfile && peer.id == context.account.peerId ? LocalAppearancePreview.load(context) : nil
         let actualTitle = peer.displayTitle(strings: strings, displayOrder: presentationData.nameDisplayOrder)
-        let title = demo.map { $0.demoDisplayName ?? actualTitle } ?? actualTitle''')
+        let title = demo?.demoDisplayName ?? actualTitle''')
+    replace(root, adapter,
+        '            self.statusText = strings.Presence_online',
+        '            self.statusText = demo == nil ? strings.Presence_online : "Demo profile · " + strings.Presence_online')
     replace(root, adapter,
         '            isPremium: peer.isPremium,',
         '            isPremium: peer.isPremium || demo?.premium == true,')
@@ -1158,12 +1171,39 @@ def apply_marked_self_profile(root):
             default:
                 isDemoIdentity = false
             }
-            let interaction = isDemoIdentity ? ProfileRowInteraction(tap: .none, menu: []) : profileRowInteraction(row, context: rowContext)''')
+            let interaction: ProfileRowInteraction
+            if isDemoIdentity {
+                if case let .username(main, _) = row,
+                    demo?.importedPublicUsernames?.contains(where: { $0.caseInsensitiveCompare(main) == .orderedSame }) == true,
+                    main.range(of: "^[A-Za-z0-9_]{3,32}$", options: .regularExpression) != nil {
+                    interaction = ProfileRowInteraction(tap: .perform(.openVerificationLink("https://fragment.com/username/" + main)), menu: [])
+                } else {
+                    interaction = ProfileRowInteraction(tap: .none, menu: [])
+                }
+            } else {
+                interaction = profileRowInteraction(row, context: rowContext)
+            }''')
     path = root / screen
     data = path.read_text()
     old = '                if let extra {\n                    extraText = ProfileScreenComponent.entityText(extra, entities: generateTextEntities(extra, enabledTypes: [.mention]),'
     assert data.count(old) == 2
-    path.write_text(data.replace(old, old.replace('if let extra {', 'if let extra, !isDemoIdentity {')))
+    # Username mentions remain clickable, but the click routes only to public reference URLs.
+    # The other original extra-text branch is not changed.
+    replace(root, screen,
+        '            if isExtra, case let .mention(mention) = item {',
+        """            if id == "username", isExtra, case let .mention(mention) = item,
+                self.snapshot?.isMyProfile == true, !self.isEditing,
+                component.data?.peer?.id == component.context.account.peerId,
+                let demo = LocalAppearancePreview.load(component.context), !demo.demoAliases.isEmpty {
+                let alias = mention.hasPrefix("@") ? String(mention.dropFirst()) : mention
+                if case .tap = action,
+                    demo.importedPublicUsernames?.contains(where: { $0.caseInsensitiveCompare(alias) == .orderedSame }) == true,
+                    alias.range(of: "^[A-Za-z0-9_]{3,32}$", options: .regularExpression) != nil {
+                    controller.actionRouter.perform(.openVerificationLink("https://fragment.com/username/" + alias), source: .row(id, self.infoCardView))
+                }
+                return
+            }
+            if isExtra, case let .mention(mention) = item {""")
     replace(root, screen,
         'let infoRows = ProfileScreenComponent.infoRows(content.infoRows, rowContext: snapshot.rowContext, textContext: textContext, strings: environment.strings, colors: .textSentinels)',
         '''let demo = snapshot.isMyProfile && !self.isEditing && component.data?.peer?.id == component.context.account.peerId ? LocalAppearancePreview.load(component.context) : nil
@@ -1183,6 +1223,9 @@ def apply_marked_self_profile(root):
             }
             titleStringText = title
 ''')
+    replace(root, HEADER,
+        '                subtitleStringText = presentationData.strings.Presence_online',
+        '                subtitleStringText = localAppearance == nil ? presentationData.strings.Presence_online : "Demo profile · " + presentationData.strings.Presence_online')
     replace(root, HEADER,
         'else if peer.isPremium && !premiumConfiguration.isPremiumDisabled && (peer.id != self.context.account.peerId || self.isSettings || self.isMyProfile)',
         'else if (peer.isPremium || (self.isMyProfile && !self.isSettings && localAppearance?.premium == true)) && !premiumConfiguration.isPremiumDisabled && (peer.id != self.context.account.peerId || self.isSettings || self.isMyProfile)')
@@ -1213,6 +1256,142 @@ def apply_marked_self_profile(root):
         } else if let mainUsername = user.addressName {
             var additionalUsernames: String?''')
 
+
+# Extra rendering paths for the marked own profile and simulated balances.
+DEMO_DISPLAY_FILES = [
+    PROFILE_V2 + 'PageCore/ProfilePageCore.swift',
+    PROFILE_V2 + 'PageCore/ProfilePageCore+Layout.swift',
+    PROFILE_V2 + 'PageCore/ProfilePageCore+Avatar.swift',
+    PROFILE_V2 + 'PageCore/ProfilePageCore+Photo.swift',
+    COMPONENTS + 'Stars/StarsTransactionsScreen/Sources/StarsTransactionsScreen.swift',
+]
+
+def apply_demo_avatar_and_stars(root):
+    core, layout, avatar, photo, stars = DEMO_DISPLAY_FILES
+    screen = CROSS_SCREEN_FILES[1]
+    replace(root, core, '    var snapshot: ProfileSnapshot?\n', '''    var snapshot: ProfileSnapshot?
+    // A public picture is rendered only on the marked My Profile screen.
+    // The true account peer continues to supply all actions and account data.
+    var demoAvatarPeer: EnginePeer?
+    var demoAvatarLookupKey: String?
+    let demoAvatarLookup = MetaDisposable()
+''')
+    replace(root, core, '    deinit {\n        self.storyListDisposable?.dispose()', '    deinit {\n        self.demoAvatarLookup.dispose()\n        self.storyListDisposable?.dispose()')
+    replace(root, avatar, 'extension ProfilePageCore {\n', '''extension ProfilePageCore {
+    func updateDemoAvatar(context: AccountContext, peer: EnginePeer?, enabled: Bool) {
+        let source: String?
+        if enabled, peer?.id == context.account.peerId,
+            let username = LocalAppearancePreview.load(context)?.importedSourceUsername,
+            username.range(of: "^[A-Za-z0-9_]{3,32}$", options: .regularExpression) != nil {
+            source = username.lowercased()
+        } else {
+            source = nil
+        }
+        let key = source.map { String(context.account.id.int64) + ":" + $0 }
+        guard key != self.demoAvatarLookupKey else { return }
+        self.demoAvatarLookupKey = key
+        self.demoAvatarPeer = nil
+        self.demoAvatarLookup.set(nil)
+        guard let source else { return }
+        let lookup = context.engine.peers.resolvePeerByName(name: source, referrer: nil, ageLimit: 0)
+        |> filter { result in
+            if case .result = result { return true }
+            return false
+        }
+        |> take(1)
+        |> deliverOnMainQueue
+        self.demoAvatarLookup.set(lookup.start(next: { [weak self] result in
+            guard let self, self.demoAvatarLookupKey == key,
+                case let .result(peer) = result, let peer, case .user = peer,
+                peer.id != context.account.peerId,
+                peer.addressName?.lowercased() == source || peer.usernames.contains(where: {
+                    $0.flags.contains(.isActive) && $0.username.lowercased() == source
+                }) else { return }
+            self.demoAvatarPeer = peer
+            if !self.isUpdating {
+                self.host?.pageCoreNeedsUpdate(transition: .immediate)
+            }
+        }))
+    }
+
+''')
+    replace(root, screen, '            if self.avatarUpload?.mode == .custom {\n                self.snapshot?.editPhoto.isUploadingCustom = true', '''            self.core.updateDemoAvatar(context: component.context, peer: component.data?.peer, enabled: self.snapshot?.isMyProfile == true && !self.isEditing)
+            if self.avatarUpload?.mode == .custom {
+                self.snapshot?.editPhoto.isUploadingCustom = true''')
+    # Only the round avatar's native render input changes. Do not bind the
+    # actual profile's gallery, story ring, edit actions or identity to it.
+    replace(root, layout, '        self.headerView.update(context: context, peer: page.headerPeer, snapshot:', '''        let headerPeer = snapshot.isMyProfile && !self.isEditing ? (self.demoAvatarPeer ?? page.headerPeer) : page.headerPeer
+        self.headerView.update(context: context, peer: headerPeer, snapshot:''')
+    replace(root, layout, 'self.headerView.updateStoryRing(self.isEditing ? nil : self.storyRing,', 'self.headerView.updateStoryRing(self.isEditing || self.demoAvatarPeer != nil ? nil : self.storyRing,')
+    replace(root, avatar, '    func avatarTap(scroll: CGFloat) -> ProfileAvatarTap? {\n', '''    func avatarTap(scroll: CGFloat) -> ProfileAvatarTap? {
+        if self.demoAvatarPeer != nil && !self.isEditing { return nil }
+''')
+    replace(root, avatar, '    func avatarMenuEntries() -> [ProfileMenuEntry] {\n', '''    func avatarMenuEntries() -> [ProfileMenuEntry] {
+        if self.demoAvatarPeer != nil && !self.isEditing { return [] }
+''')
+    replace(root, photo, '        return self.peer?.smallProfileImage != nil && self.controller?.pageThread == nil', '        return (self.isEditing || self.demoAvatarPeer == nil) && self.peer?.smallProfileImage != nil && self.controller?.pageThread == nil')
+    replace(root, screen, '                let hasPhoto = component.data?.peer?.smallProfileImage != nil\n                if !self.didDecideInitialExpansion', '                let hasPhoto = self.core.hasPhoto\n                if !self.didDecideInitialExpansion')
+
+    # Add a labelled informational footer to the actual Stars wallet card.
+    # Neither the balance component's count nor its purchase callbacks change.
+    replace(root, stars, '            let balanceSize = self.balanceView.update(', '''            let simulatedBalanceFooter: AnyComponent<Empty>?
+            if !component.starsContext.ton,
+                let accountStars = component.context.starsContext,
+                accountStars === component.starsContext,
+                let draft = LocalAppearancePreview.load(component.context) {
+                let formatted = formatStarsAmountText(StarsAmount(value: max(0, draft.simulatedStars), nanos: 0), dateTimeFormat: environment.dateTimeFormat)
+                simulatedBalanceFooter = AnyComponent(MultilineTextComponent(
+                    text: .plain(NSAttributedString(string: "Simulated balance: " + formatted + " Stars (not spendable)", font: Font.regular(13.0), textColor: environment.theme.list.itemSecondaryTextColor)),
+                    maximumNumberOfLines: 0
+                ))
+            } else {
+                simulatedBalanceFooter = nil
+            }
+            let balanceSize = self.balanceView.update(''')
+    replace(root, stars, '                    footer: nil,\n                    items: [AnyComponentWithIdentity(id: 0, component: AnyComponent(\n                        StarsBalanceComponent(', '                    footer: simulatedBalanceFooter,\n                    items: [AnyComponentWithIdentity(id: 0, component: AnyComponent(\n                        StarsBalanceComponent(')
+
+    # The Gifts tab's top label uses native text and normal scrolling geometry.
+    # Other profiles, selection/reordering and genuine purchase flows are untouched.
+    replace(root, GRID, '    private var footerText: ComponentView<Empty>?\n', '    private var footerText: ComponentView<Empty>?\n    private var simulatedBalanceText: ComponentView<Empty>?\n')
+    replace(root, GRID, '        let optionSpacing: CGFloat = 10.0\n', '''        var simulatedBalanceHeight: CGFloat = 0.0
+        if self.peerId == self.context.account.peerId, !self.canSelect, !self.isReordering,
+            !self.isCollection, self.profileGifts.collectionId == nil,
+            let draft = LocalAppearancePreview.load(self.context) {
+            let textView: ComponentView<Empty>
+            if let current = self.simulatedBalanceText {
+                textView = current
+            } else {
+                textView = ComponentView<Empty>()
+                self.simulatedBalanceText = textView
+            }
+            let formatted = formatStarsAmountText(StarsAmount(value: max(0, draft.simulatedStars), nanos: 0), dateTimeFormat: params.presentationData.dateTimeFormat)
+            let labelSize = textView.update(
+                transition: .immediate,
+                component: AnyComponent(MultilineTextComponent(
+                    text: .plain(NSAttributedString(string: "Simulated balance: " + formatted + " Stars (not spendable)", font: Font.regular(13.0), textColor: params.presentationData.theme.list.itemSecondaryTextColor)),
+                    horizontalAlignment: .center,
+                    maximumNumberOfLines: 0
+                )),
+                environment: {},
+                containerSize: CGSize(width: max(1.0, params.size.width - (params.sideInset + 16.0) * 2.0), height: 200.0)
+            )
+            if let view = textView.view {
+                if view.superview == nil { self.addSubview(view) }
+                view.isUserInteractionEnabled = false
+                transition.setFrame(view: view, frame: CGRect(x: floor((params.size.width - labelSize.width) / 2.0), y: topInset, width: labelSize.width, height: labelSize.height))
+            }
+            simulatedBalanceHeight = labelSize.height + 8.0
+        } else if let textView = self.simulatedBalanceText {
+            textView.view?.removeFromSuperview()
+            self.simulatedBalanceText = nil
+        }
+        let optionSpacing: CGFloat = 10.0
+''')
+    replace(root, GRID, '        var itemFrame = CGRect(origin: CGPoint(x: itemsSideInset, y: topInset), size: starsOptionSize)', '        var itemFrame = CGRect(origin: CGPoint(x: itemsSideInset, y: topInset + simulatedBalanceHeight), size: starsOptionSize)')
+    replace(root, GRID, ' - optionSpacing + topInset + 16.0\n', ' - optionSpacing + topInset + simulatedBalanceHeight + 16.0\n')
+    replace(root, GRID, '        let contentTopInset = topInset\n', '        let contentTopInset = topInset + simulatedBalanceHeight\n')
+
+
 def apply(root):
     version = json.loads((root / 'versions.json').read_text())
     if version['app'] != '13.5' or version['xcode'] != '27.1':
@@ -1224,8 +1403,9 @@ def apply(root):
     apply_live_profile(root)
     apply_cross_screen_appearance(root)
     apply_marked_self_profile(root)
+    apply_demo_avatar_and_stars(root)
     if sys.platform == 'darwin':
-        subprocess.run(['xcrun', 'swiftc', '-frontend', '-parse', *[str(root / name) for name in (USER, PROFILE, GIFTS, SETTINGS, EMOJI_PICKER, ACCOUNT_LOCAL, HEADER, DATA, GRID, "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift", *CROSS_SCREEN_FILES)]], check=True)
+        subprocess.run(['xcrun', 'swiftc', '-frontend', '-parse', *[str(root / name) for name in (USER, PROFILE, GIFTS, SETTINGS, EMOJI_PICKER, ACCOUNT_LOCAL, HEADER, DATA, GRID, "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift", *CROSS_SCREEN_FILES, *DEMO_DISPLAY_FILES)]], check=True)
     print('Applied native local appearance changes to the clean Telegram sources.')
 
 if __name__ == '__main__':
