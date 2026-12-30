@@ -770,6 +770,13 @@ def apply_live_profile(root):
         }
     }
 
+    /// A public Fragment page, never an account action or ownership lookup for the current peer.
+    public static func fragmentUsernameURL(_ value: String) -> String? {
+        let alias = value.hasPrefix("@") ? String(value.dropFirst()) : value
+        guard alias.range(of: "^[A-Za-z0-9_]{3,32}$", options: .regularExpression) != nil else { return nil }
+        return "https://fragment.com/username/" + alias
+    }
+
     /// Presentation-only value. Never assign this to an account, peer store, or request.
     private func displayPeer(_ peer: EnginePeer) -> EnginePeer {
         guard case let .user(user) = peer else { return peer }
@@ -1143,6 +1150,9 @@ def apply_marked_self_profile(root):
         '            isPremium: peer.isPremium,',
         '            isPremium: peer.isPremium || demo?.premium == true,')
     replace(root, adapter,
+        '        let badge = badges.credibility',
+        '        let badge: ProfileBadge? = badges.credibility ?? (demo?.premium == true && !premiumConfiguration.isPremiumDisabled && !isSuspiciousPeer ? .premium : nil)')
+    replace(root, adapter,
         '        // Today\'s mute menu reads the thread\'s settings, else the peer\'s:',
         '''        if let aliases = demo?.demoAliases, let main = aliases.first {
             usernames = ProfileUsernames(main: main, additional: Array(aliases.dropFirst()))
@@ -1174,9 +1184,8 @@ def apply_marked_self_profile(root):
             let interaction: ProfileRowInteraction
             if isDemoIdentity {
                 if case let .username(main, _) = row,
-                    demo?.importedPublicUsernames?.contains(where: { $0.caseInsensitiveCompare(main) == .orderedSame }) == true,
-                    main.range(of: "^[A-Za-z0-9_]{3,32}$", options: .regularExpression) != nil {
-                    interaction = ProfileRowInteraction(tap: .perform(.openVerificationLink("https://fragment.com/username/" + main)), menu: [])
+                    let url = LocalAppearancePreview.fragmentUsernameURL(main) {
+                    interaction = ProfileRowInteraction(tap: .perform(.openVerificationLink(url)), menu: [])
                 } else {
                     interaction = ProfileRowInteraction(tap: .none, menu: [])
                 }
@@ -1197,9 +1206,9 @@ def apply_marked_self_profile(root):
                 let demo = LocalAppearancePreview.load(component.context), !demo.demoAliases.isEmpty {
                 let alias = mention.hasPrefix("@") ? String(mention.dropFirst()) : mention
                 if case .tap = action,
-                    demo.importedPublicUsernames?.contains(where: { $0.caseInsensitiveCompare(alias) == .orderedSame }) == true,
-                    alias.range(of: "^[A-Za-z0-9_]{3,32}$", options: .regularExpression) != nil {
-                    controller.actionRouter.perform(.openVerificationLink("https://fragment.com/username/" + alias), source: .row(id, self.infoCardView))
+                    demo.demoAliases.contains(where: { $0.caseInsensitiveCompare(alias) == .orderedSame }),
+                    let url = LocalAppearancePreview.fragmentUsernameURL(alias) {
+                    controller.actionRouter.perform(.openVerificationLink(url), source: .row(id, self.infoCardView))
                 }
                 return
             }
@@ -1229,7 +1238,15 @@ def apply_marked_self_profile(root):
     replace(root, HEADER,
         'else if peer.isPremium && !premiumConfiguration.isPremiumDisabled && (peer.id != self.context.account.peerId || self.isSettings || self.isMyProfile)',
         'else if (peer.isPremium || (self.isMyProfile && !self.isSettings && localAppearance?.premium == true)) && !premiumConfiguration.isPremiumDisabled && (peer.id != self.context.account.peerId || self.isSettings || self.isMyProfile)')
-    # Existing native info rows, no new section and no fake actions.
+    replace(root, HEADER,
+        '            if peer.isVerified {\n                credibilityIcon = .verified',
+        '''            if self.isMyProfile, !self.isSettings, localAppearance?.premium == true,
+                !premiumConfiguration.isPremiumDisabled, !peer.isFake, !peer.isScam {
+                credibilityIcon = .premium
+            }
+            if peer.isVerified {
+                credibilityIcon = .verified''')
+    # Existing native info rows, no new section and no fake account actions.
     legacy_items = 'submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift'
     replace(root, legacy_items,
         '        if let phone = user.phone {\n            let formattedPhone = formatPhoneNumber(context: context, number: phone)',
@@ -1250,7 +1267,19 @@ def apply_marked_self_profile(root):
                 id: ItemUsername, label: presentationData.strings.Profile_Username,
                 text: "@" + main,
                 additionalText: additional.isEmpty ? nil : presentationData.strings.Profile_AdditionalUsernames(additional.map { "@" + $0 }.joined(separator: ", ")).string,
-                textColor: .accent, action: nil,
+                textColor: .accent,
+                action: { _, _ in
+                    if let url = LocalAppearancePreview.fragmentUsernameURL(main),
+                        let navigationController = interaction.getController()?.navigationController as? NavigationController {
+                        context.sharedContext.openExternalUrl(context: context, urlContext: .generic, url: url, forceExternal: false, presentationData: presentationData, navigationController: navigationController, dismissInput: {})
+                    }
+                }, linkItemAction: { type, item, _, _, _ in
+                    if case .tap = type, case let .mention(username) = item,
+                        let url = LocalAppearancePreview.fragmentUsernameURL(username),
+                        let navigationController = interaction.getController()?.navigationController as? NavigationController {
+                        context.sharedContext.openExternalUrl(context: context, urlContext: .generic, url: url, forceExternal: false, presentationData: presentationData, navigationController: navigationController, dismissInput: {})
+                    }
+                },
                 requestLayout: { animated in interaction.requestLayout(animated) }
             ))
         } else if let mainUsername = user.addressName {
@@ -1264,10 +1293,11 @@ DEMO_DISPLAY_FILES = [
     PROFILE_V2 + 'PageCore/ProfilePageCore+Avatar.swift',
     PROFILE_V2 + 'PageCore/ProfilePageCore+Photo.swift',
     COMPONENTS + 'Stars/StarsTransactionsScreen/Sources/StarsTransactionsScreen.swift',
+    COMPONENTS + 'Stars/StarsTransactionsScreen/Sources/StarsBalanceComponent.swift',
 ]
 
 def apply_demo_avatar_and_stars(root):
-    core, layout, avatar, photo, stars = DEMO_DISPLAY_FILES
+    core, layout, avatar, photo, stars, balance = DEMO_DISPLAY_FILES
     screen = CROSS_SCREEN_FILES[1]
     replace(root, core, '    var snapshot: ProfileSnapshot?\n', '''    var snapshot: ProfileSnapshot?
     // A public picture is rendered only on the marked My Profile screen.
@@ -1332,64 +1362,46 @@ def apply_demo_avatar_and_stars(root):
     replace(root, photo, '        return self.peer?.smallProfileImage != nil && self.controller?.pageThread == nil', '        return (self.isEditing || self.demoAvatarPeer == nil) && self.peer?.smallProfileImage != nil && self.controller?.pageThread == nil')
     replace(root, screen, '                let hasPhoto = component.data?.peer?.smallProfileImage != nil\n                if !self.didDecideInitialExpansion', '                let hasPhoto = self.core.hasPhoto\n                if !self.didDecideInitialExpansion')
 
-    # Add a labelled informational footer to the actual Stars wallet card.
-    # Neither the balance component's count nor its purchase callbacks change.
-    replace(root, stars, '            let balanceSize = self.balanceView.update(', '''            let simulatedBalanceFooter: AnyComponent<Empty>?
+    # Use the existing Stars card's native glyph, number and caption.
+    # A separate optional render value is never assigned to the live StarsContext.
+    # The folded header uses the same display value and clearly identifies it.
+    replace(root, stars, '            let topBalanceTitleSize = self.topBalanceTitleView.update(', '''            let simulatedCount: StarsAmount?
             if !component.starsContext.ton,
                 let accountStars = component.context.starsContext,
                 accountStars === component.starsContext,
                 let draft = LocalAppearancePreview.load(component.context) {
-                let formatted = formatStarsAmountText(StarsAmount(value: max(0, draft.simulatedStars), nanos: 0), dateTimeFormat: environment.dateTimeFormat)
-                simulatedBalanceFooter = AnyComponent(MultilineTextComponent(
-                    text: .plain(NSAttributedString(string: "Simulated balance: " + formatted + " Stars (not spendable)", font: Font.regular(13.0), textColor: environment.theme.list.itemSecondaryTextColor)),
-                    maximumNumberOfLines: 0
-                ))
+                simulatedCount = StarsAmount(value: max(0, draft.simulatedStars), nanos: 0)
             } else {
-                simulatedBalanceFooter = nil
+                simulatedCount = nil
             }
-            let balanceSize = self.balanceView.update(''')
-    replace(root, stars, '                    footer: nil,\n                    items: [AnyComponentWithIdentity(id: 0, component: AnyComponent(\n                        StarsBalanceComponent(', '                    footer: simulatedBalanceFooter,\n                    items: [AnyComponentWithIdentity(id: 0, component: AnyComponent(\n                        StarsBalanceComponent(')
-
-    # The Gifts tab's top label uses native text and normal scrolling geometry.
-    # Other profiles, selection/reordering and genuine purchase flows are untouched.
-    replace(root, GRID, '    private var footerText: ComponentView<Empty>?\n', '    private var footerText: ComponentView<Empty>?\n    private var simulatedBalanceText: ComponentView<Empty>?\n')
-    replace(root, GRID, '        let optionSpacing: CGFloat = 10.0\n', '''        var simulatedBalanceHeight: CGFloat = 0.0
-        if self.peerId == self.context.account.peerId, !self.canSelect, !self.isReordering,
-            !self.isCollection, self.profileGifts.collectionId == nil,
-            let draft = LocalAppearancePreview.load(self.context) {
-            let textView: ComponentView<Empty>
-            if let current = self.simulatedBalanceText {
-                textView = current
-            } else {
-                textView = ComponentView<Empty>()
-                self.simulatedBalanceText = textView
-            }
-            let formatted = formatStarsAmountText(StarsAmount(value: max(0, draft.simulatedStars), nanos: 0), dateTimeFormat: params.presentationData.dateTimeFormat)
-            let labelSize = textView.update(
-                transition: .immediate,
-                component: AnyComponent(MultilineTextComponent(
-                    text: .plain(NSAttributedString(string: "Simulated balance: " + formatted + " Stars (not spendable)", font: Font.regular(13.0), textColor: params.presentationData.theme.list.itemSecondaryTextColor)),
-                    horizontalAlignment: .center,
-                    maximumNumberOfLines: 0
-                )),
-                environment: {},
-                containerSize: CGSize(width: max(1.0, params.size.width - (params.sideInset + 16.0) * 2.0), height: 200.0)
-            )
-            if let view = textView.view {
-                if view.superview == nil { self.addSubview(view) }
-                view.isUserInteractionEnabled = false
-                transition.setFrame(view: view, frame: CGRect(x: floor((params.size.width - labelSize.width) / 2.0), y: topInset, width: labelSize.width, height: labelSize.height))
-            }
-            simulatedBalanceHeight = labelSize.height + 8.0
-        } else if let textView = self.simulatedBalanceText {
-            textView.view?.removeFromSuperview()
-            self.simulatedBalanceText = nil
-        }
-        let optionSpacing: CGFloat = 10.0
-''')
-    replace(root, GRID, '        var itemFrame = CGRect(origin: CGPoint(x: itemsSideInset, y: topInset), size: starsOptionSize)', '        var itemFrame = CGRect(origin: CGPoint(x: itemsSideInset, y: topInset + simulatedBalanceHeight), size: starsOptionSize)')
-    replace(root, GRID, ' - optionSpacing + topInset + 16.0\n', ' - optionSpacing + topInset + simulatedBalanceHeight + 16.0\n')
-    replace(root, GRID, '        let contentTopInset = topInset\n', '        let contentTopInset = topInset + simulatedBalanceHeight\n')
+            let topBalanceTitleSize = self.topBalanceTitleView.update(''')
+    replace(root, stars,
+        'string: environment.strings.Stars_Intro_Balance,',
+        'string: simulatedCount == nil ? environment.strings.Stars_Intro_Balance : "Simulated",')
+    replace(root, stars,
+        'formattedBalance = formatStarsAmountText(self.starsState?.balance ?? StarsAmount.zero,',
+        'formattedBalance = formatStarsAmountText(simulatedCount ?? self.starsState?.balance ?? StarsAmount.zero,')
+    replace(root, stars,
+        '                            ) : nil\n                        )\n                    ))]',
+        '                            ) : nil,\n                            simulatedCount: simulatedCount\n                        )\n                    ))]')
+    replace(root, balance,
+        '    let count: StarsAmount\n',
+        '    let count: StarsAmount\n    let simulatedCount: StarsAmount?\n')
+    replace(root, balance,
+        '        additionalAction: AnyComponent<Empty>? = nil\n',
+        '        additionalAction: AnyComponent<Empty>? = nil,\n        simulatedCount: StarsAmount? = nil\n')
+    replace(root, balance, '        self.count = count\n',
+        '        self.count = count\n        self.simulatedCount = simulatedCount\n')
+    replace(root, balance, '        if lhs.count != rhs.count {',
+        '        if lhs.count != rhs.count || lhs.simulatedCount != rhs.simulatedCount {')
+    replace(root, balance,
+        'formattedLabel = formatStarsAmountText(component.count,',
+        'formattedLabel = formatStarsAmountText(component.simulatedCount ?? component.count,')
+    replace(root, balance,
+        '                if let rate = component.rate {\n                    subtitleText =',
+        '                if component.simulatedCount != nil {\n                    subtitleText = "Simulated balance · not spendable"\n                } else if let rate = component.rate {\n                    subtitleText =')
+    # No extra footer or fake balance row in the Gifts tab. Native purchase views
+    # continue using only the actual balance and ownership.
 
 
 def apply(root):
