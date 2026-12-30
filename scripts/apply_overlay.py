@@ -52,6 +52,9 @@ private struct LocalAppearancePreview: Codable, Equatable {
     var importedSourceUsername: String?
     var importedPublicUsernames: [String]?
     var importedCollectibleUsernames: [String]?
+    var demoDisplayName: String?
+    var demoPhone: String?
+    var demoUsername: String?
 
     private static func key(_ context: AccountContext) -> String {
         return "studiogram.native-preview.v2." + String(context.account.id.int64) + "." + String(context.account.peerId.id._internalGetInt64Value())
@@ -103,6 +106,12 @@ def apply_native_appearance(root):
         private var importedSourceUsername: String?
         private var importedPublicUsernames: [String] = []
         private var importedCollectibleUsernames: [String] = []
+        private var demoNameText = ""
+        private var demoPhoneText = ""
+        private var demoUsernameText = ""
+        private var demoNameReset: ListTextFieldItemComponent.ResetText?
+        private var demoUsernameReset: ListTextFieldItemComponent.ResetText?
+        private var demoPremiumAppearance = false
         private let localReads = DisposableSet()
         private let localGiftLookup = MetaDisposable()
         private var publicImportPending = false
@@ -129,12 +138,15 @@ def apply_native_appearance(root):
                 nameBackground: resolvedState.replyFileId,
                 profileBackground: resolvedState.backgroundFileId,
                 status: resolvedState.emojiStatus,
-                premium: false,
+                premium: self.demoPremiumAppearance,
                 simulatedStars: Int64(self.previewStarsText) ?? 0,
                 giftSlugs: self.previewGiftSlugs,
                 importedSourceUsername: self.importedSourceUsername,
                 importedPublicUsernames: self.importedSourceUsername == nil ? nil : self.importedPublicUsernames,
-                importedCollectibleUsernames: self.importedSourceUsername == nil ? nil : self.importedCollectibleUsernames
+                importedCollectibleUsernames: self.importedSourceUsername == nil ? nil : self.importedCollectibleUsernames,
+                demoDisplayName: self.demoNameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self.demoNameText.trimmingCharacters(in: .whitespacesAndNewlines),
+                demoPhone: self.demoPhoneText.isEmpty ? nil : self.demoPhoneText,
+                demoUsername: self.demoUsernameText
             )
         }
 
@@ -158,6 +170,10 @@ def apply_native_appearance(root):
                 self.importedSourceUsername = stored.importedSourceUsername
                 self.importedPublicUsernames = stored.importedPublicUsernames ?? []
                 self.importedCollectibleUsernames = stored.importedCollectibleUsernames ?? []
+                self.demoNameText = stored.demoDisplayName ?? ""
+                self.demoPhoneText = stored.demoPhone ?? ""
+                self.demoUsernameText = stored.demoUsername ?? stored.importedPublicUsernames?.first ?? ""
+                self.demoPremiumAppearance = stored.premium
 
                 var ids = [stored.nameBackground, stored.profileBackground, stored.status?.fileId].compactMap { $0 }
                 if let status = stored.status, case let .starGift(_, _, _, _, pattern, _, _, _, _) = status.content {
@@ -285,8 +301,8 @@ def apply_native_appearance(root):
                     self.localGiftError("Telegram could not find this exact username. Open its profile in Telegram and try again.")
                     return
                 }
-                // Store all actively published aliases as references in this editor.
-                // They are not assigned to the signed-in peer or used as identity.
+                // Collect public reference data for the visibly marked own-profile demo.
+                // Never assign these to the genuine signed-in peer.
                 var seenUsernames = Set<String>()
                 var publicUsernames: [String] = []
                 if let primary = peer.addressName, !primary.isEmpty,
@@ -305,8 +321,13 @@ def apply_native_appearance(root):
                     !$0.flags.contains(.isEditable)
                 }.map { $0.username }
 
-                // Copy only public appearance fields. No name, username, phone,
-                // avatar, identity, messages, paid flags or account rights.
+                self.demoNameText = peer.compactDisplayTitle
+                self.demoNameReset = ListTextFieldItemComponent.ResetText(value: self.demoNameText)
+                self.demoUsernameText = publicUsernames.first ?? ""
+                self.demoUsernameReset = ListTextFieldItemComponent.ResetText(value: self.demoUsernameText)
+                self.demoPremiumAppearance = peer.isPremium
+                // Do not import private phone numbers, avatars, messages or account rights.
+                // Imported name and aliases are display-only on the marked My Profile screen.
                 self.selectedNameGift = nil
                 self.selectedProfileGift = nil
                 self.updatedPeerNameColor = peer.nameColor ?? .preset(.blue)
@@ -382,6 +403,37 @@ def apply_native_appearance(root):
                 return AnyComponent(MultilineTextComponent(text: .plain(NSAttributedString(string: text, font: Font.regular(17.0), textColor: theme.list.itemPrimaryTextColor))))
             }
             var items: [AnyComponentWithIdentity<Empty>] = [
+                AnyComponentWithIdentity(id: "demoName", component: AnyComponent(ListTextFieldItemComponent(
+                    style: .glass, theme: theme, initialText: self.demoNameText, resetText: self.demoNameReset,
+                    placeholder: "Display name", characterLimit: 64, hasClearButton: true,
+                    autocapitalizationType: .words, autocorrectionType: .no, returnKeyType: .done,
+                    updated: { [weak self] text in self?.demoNameText = text },
+                    onReturn: { [weak self] in self?.endEditing(true) }
+                ))),
+                AnyComponentWithIdentity(id: "demoUsername", component: AnyComponent(ListTextFieldItemComponent(
+                    style: .glass, theme: theme, initialText: self.demoUsernameText, resetText: self.demoUsernameReset,
+                    placeholder: "Username", characterLimit: 32, hasClearButton: true,
+                    autocapitalizationType: .none, autocorrectionType: .no, returnKeyType: .done,
+                    updated: { [weak self] text in self?.demoUsernameText = text },
+                    shouldUpdateText: { text in text.isEmpty || text.range(of: "^[A-Za-z0-9_]{1,32}$", options: .regularExpression) != nil },
+                    onReturn: { [weak self] in self?.endEditing(true) }
+                ))),
+                AnyComponentWithIdentity(id: "demoPhone", component: AnyComponent(ListTextFieldItemComponent(
+                    style: .glass, theme: theme, initialText: self.demoPhoneText,
+                    placeholder: "Sample phone number", characterLimit: 24, hasClearButton: true,
+                    autocapitalizationType: .none, autocorrectionType: .no, returnKeyType: .done,
+                    updated: { [weak self] text in self?.demoPhoneText = text },
+                    shouldUpdateText: { text in text.isEmpty || text.range(of: "^\\+?[0-9 ()-]*$", options: .regularExpression) != nil },
+                    onReturn: { [weak self] in self?.endEditing(true) }
+                ))),
+                AnyComponentWithIdentity(id: "demoPremium", component: AnyComponent(ListActionItemComponent(
+                    theme: theme, style: .glass, title: title(self.demoPremiumAppearance ? "Premium appearance: On" : "Premium appearance: Off"),
+                    action: { [weak self] _ in
+                        guard let self else { return }
+                        self.demoPremiumAppearance.toggle()
+                        self.state?.updated(transition: .immediate)
+                    }
+                ))),
                 AnyComponentWithIdentity(id: "localStatus", component: AnyComponent(ListActionItemComponent(
                     theme: theme, style: .glass, title: title("Emoji status preview"),
                     icon: ListActionItemComponent.Icon(component: AnyComponentWithIdentity(id: 0, component: AnyComponent(EmojiActionIconComponent(
@@ -682,7 +734,7 @@ def apply_live_profile(root):
     model = LOCAL_MODEL.replace('private struct LocalAppearancePreview', 'public struct LocalAppearancePreview')
     model = re.sub(r'^    var (\w+:)', r'    public var \1', model, flags=re.M)
     model = model.replace('    static func load', '    public static func load').replace('    func save', '    public func save')
-    model = model.replace('    private static func key', '''    public init(nameColorPreset: Int32?, nameCollectible: PeerCollectibleColor?, profileColor: Int32?, nameBackground: Int64?, profileBackground: Int64?, status: PeerEmojiStatus?, premium: Bool, simulatedStars: Int64, giftSlugs: [String], importedSourceUsername: String? = nil, importedPublicUsernames: [String]? = nil, importedCollectibleUsernames: [String]? = nil) {
+    model = model.replace('    private static func key', '''    public init(nameColorPreset: Int32?, nameCollectible: PeerCollectibleColor?, profileColor: Int32?, nameBackground: Int64?, profileBackground: Int64?, status: PeerEmojiStatus?, premium: Bool, simulatedStars: Int64, giftSlugs: [String], importedSourceUsername: String? = nil, importedPublicUsernames: [String]? = nil, importedCollectibleUsernames: [String]? = nil, demoDisplayName: String? = nil, demoPhone: String? = nil, demoUsername: String? = nil) {
         self.nameColorPreset = nameColorPreset
         self.nameCollectible = nameCollectible
         self.profileColor = profileColor
@@ -695,6 +747,18 @@ def apply_live_profile(root):
         self.importedSourceUsername = importedSourceUsername
         self.importedPublicUsernames = importedPublicUsernames
         self.importedCollectibleUsernames = importedCollectibleUsernames
+        self.demoDisplayName = demoDisplayName
+        self.demoPhone = demoPhone
+        self.demoUsername = demoUsername
+    }
+
+    /// The public alias list is confined to the marked self-profile display.
+    public var demoAliases: [String] {
+        guard let main = self.demoUsername ?? self.importedPublicUsernames?.first, !main.isEmpty else { return [] }
+        var seen = Set<String>()
+        return ([main] + (self.importedPublicUsernames ?? [])).filter {
+            !$0.isEmpty && seen.insert($0.lowercased()).inserted
+        }
     }
 
     /// Presentation-only value. Never assign this to an account, peer store, or request.
@@ -1049,6 +1113,106 @@ def apply_cross_screen_appearance(root):
         f'if let nameColor = {projected("context", "peer")}?.nameColor {{')
 
 
+def apply_marked_self_profile(root):
+    # The only view allowed to render demo identity is My Profile. Settings
+    # also uses the snapshot adapter, so its default deliberately stays off.
+    adapter = CROSS_SCREEN_FILES[0]
+    screen = CROSS_SCREEN_FILES[1]
+    replace(root, adapter,
+        'isMyProfile: Bool = false, canTranslateText:',
+        'isMyProfile: Bool = false, showDemo: Bool = false, canTranslateText:')
+    replace(root, adapter,
+        '        let title = peer.displayTitle(strings: strings, displayOrder: presentationData.nameDisplayOrder)',
+        '''        let demo = showDemo && isMyProfile && peer.id == context.account.peerId ? LocalAppearancePreview.load(context) : nil
+        let actualTitle = peer.displayTitle(strings: strings, displayOrder: presentationData.nameDisplayOrder)
+        let title = demo.map { "Demo · " + ($0.demoDisplayName ?? actualTitle) } ?? actualTitle''')
+    replace(root, adapter,
+        '            isPremium: peer.isPremium,',
+        '            isPremium: peer.isPremium || demo?.premium == true,')
+    replace(root, adapter,
+        '        // Today\'s mute menu reads the thread\'s settings, else the peer\'s:',
+        '''        if let aliases = demo?.demoAliases, let main = aliases.first {
+            usernames = ProfileUsernames(main: main, additional: Array(aliases.dropFirst()))
+        }
+
+        // Today's mute menu reads the thread's settings, else the peer's:''')
+    replace(root, adapter,
+        '            phone: user.phone.flatMap { $0.isEmpty ? nil : formatPhoneNumber(context: context, number: $0) },',
+        '            phone: demo?.demoPhone ?? user.phone.flatMap { $0.isEmpty ? nil : formatPhoneNumber(context: context, number: $0) },')
+    replace(root, screen,
+        'profileEntryIsMyProfile(self.controller?.entry ?? .generic), canTranslateText:',
+        'profileEntryIsMyProfile(self.controller?.entry ?? .generic), showDemo: !self.isEditing, canTranslateText:')
+    # Suppress all actions in the demo identity rows; use the actual identity
+    # in the normal edit workflow, links, QR codes, share and payment flows.
+    replace(root, screen,
+        'strings: PresentationStrings, colors: ProfileInfoCardView.Colors) -> [(row: ProfileInfoCardView.Row, interaction: ProfileRowInteraction)]',
+        'strings: PresentationStrings, colors: ProfileInfoCardView.Colors, demo: LocalAppearancePreview? = nil) -> [(row: ProfileInfoCardView.Row, interaction: ProfileRowInteraction)]')
+    replace(root, screen,
+        '            let interaction = profileRowInteraction(row, context: rowContext)',
+        '''            let isDemoIdentity: Bool
+            switch row {
+            case .phone:
+                isDemoIdentity = demo?.demoPhone != nil
+            case .username:
+                isDemoIdentity = !(demo?.demoAliases.isEmpty ?? true)
+            default:
+                isDemoIdentity = false
+            }
+            let interaction = isDemoIdentity ? ProfileRowInteraction(tap: .none, menu: []) : profileRowInteraction(row, context: rowContext)''')
+    path = root / screen
+    data = path.read_text()
+    old = '                if let extra {\n                    extraText = ProfileScreenComponent.entityText(extra, entities: generateTextEntities(extra, enabledTypes: [.mention]),'
+    assert data.count(old) == 2
+    path.write_text(data.replace(old, old.replace('if let extra {', 'if let extra, !isDemoIdentity {')))
+    replace(root, screen,
+        'let infoRows = ProfileScreenComponent.infoRows(content.infoRows, rowContext: snapshot.rowContext, textContext: textContext, strings: environment.strings, colors: .textSentinels)',
+        '''let demo = snapshot.isMyProfile && !self.isEditing && component.data?.peer?.id == component.context.account.peerId ? LocalAppearancePreview.load(component.context) : nil
+                let infoRows = ProfileScreenComponent.infoRows(content.infoRows, rowContext: snapshot.rowContext, textContext: textContext, strings: environment.strings, colors: .textSentinels, demo: demo)''')
+    replace(root, screen,
+        '            if let peer = component.data?.peer, peer.id == component.context.account.peerId,\n                LocalAppearancePreview.renderedPeer',
+        '''            if self.snapshot?.isMyProfile == true, let peer = component.data?.peer, peer.id == component.context.account.peerId,
+                LocalAppearancePreview.load(component.context)?.premium == true, !peer.isPremium {
+                return
+            }
+            if let peer = component.data?.peer, peer.id == component.context.account.peerId,
+                LocalAppearancePreview.renderedPeer''')
+    # Legacy profile: mark the actual My Profile header, never Settings.
+    replace(root, HEADER, '            titleStringText = title\n',
+        '''            if self.isMyProfile, !self.isSettings, let localAppearance {
+                title = "Demo · " + (localAppearance.demoDisplayName ?? title)
+            }
+            titleStringText = title
+''')
+    replace(root, HEADER,
+        'else if peer.isPremium && !premiumConfiguration.isPremiumDisabled && (peer.id != self.context.account.peerId || self.isSettings || self.isMyProfile)',
+        'else if (peer.isPremium || (self.isMyProfile && !self.isSettings && localAppearance?.premium == true)) && !premiumConfiguration.isPremiumDisabled && (peer.id != self.context.account.peerId || self.isSettings || self.isMyProfile)')
+    # Existing native info rows, no new section and no fake actions.
+    legacy_items = 'submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift'
+    replace(root, legacy_items,
+        '        if let phone = user.phone {\n            let formattedPhone = formatPhoneNumber(context: context, number: phone)',
+        '''        let demo = isMyProfile && user.id == context.account.peerId ? LocalAppearancePreview.load(context) : nil
+        if let phone = demo?.demoPhone {
+            items[currentPeerInfoSection]!.append(PeerInfoScreenLabeledValueItem(
+                id: ItemPhoneNumber, label: presentationData.strings.ContactInfo_PhoneLabelMobile,
+                text: phone, textColor: .accent, action: nil,
+                requestLayout: { animated in interaction.requestLayout(animated) }
+            ))
+        } else if let phone = user.phone {
+            let formattedPhone = formatPhoneNumber(context: context, number: phone)''')
+    replace(root, legacy_items,
+        '        if let mainUsername = user.addressName {\n            var additionalUsernames: String?',
+        '''        if let aliases = demo?.demoAliases, let main = aliases.first {
+            let additional = Array(aliases.dropFirst())
+            items[currentPeerInfoSection]!.append(PeerInfoScreenLabeledValueItem(
+                id: ItemUsername, label: presentationData.strings.Profile_Username,
+                text: "@" + main,
+                additionalText: additional.isEmpty ? nil : presentationData.strings.Profile_AdditionalUsernames(additional.map { "@" + $0 }.joined(separator: ", ")).string,
+                textColor: .accent, action: nil,
+                requestLayout: { animated in interaction.requestLayout(animated) }
+            ))
+        } else if let mainUsername = user.addressName {
+            var additionalUsernames: String?''')
+
 def apply(root):
     version = json.loads((root / 'versions.json').read_text())
     if version['app'] != '13.5' or version['xcode'] != '27.1':
@@ -1059,8 +1223,9 @@ def apply(root):
     apply_settings_entry(root)
     apply_live_profile(root)
     apply_cross_screen_appearance(root)
+    apply_marked_self_profile(root)
     if sys.platform == 'darwin':
-        subprocess.run(['xcrun', 'swiftc', '-frontend', '-parse', *[str(root / name) for name in (USER, PROFILE, GIFTS, SETTINGS, EMOJI_PICKER, ACCOUNT_LOCAL, HEADER, DATA, GRID, *CROSS_SCREEN_FILES)]], check=True)
+        subprocess.run(['xcrun', 'swiftc', '-frontend', '-parse', *[str(root / name) for name in (USER, PROFILE, GIFTS, SETTINGS, EMOJI_PICKER, ACCOUNT_LOCAL, HEADER, DATA, GRID, "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift", *CROSS_SCREEN_FILES)]], check=True)
     print('Applied native local appearance changes to the clean Telegram sources.')
 
 if __name__ == '__main__':
